@@ -65,9 +65,10 @@ func TestCollectorScheduleResetsFromCommittedChange(t *testing.T) {
 	}
 
 	h.start(t)
+	initialDeadline := h.clock.Now().Add(15 * time.Minute)
+	assertDeadline(initialDeadline)
 	h.waitCycle(t)
 	initial := nextTimer(15 * time.Minute)
-	initialDeadline := h.clock.Now().Add(15 * time.Minute)
 	assertCalls(1)
 	h.clock.Advance(7 * time.Minute)
 	save(true, true, 15)
@@ -98,7 +99,7 @@ func TestCollectorScheduleResetsFromCommittedChange(t *testing.T) {
 	h.clock.Advance(5 * time.Minute)
 	previous.tick <- h.clock.Now()
 	// 模拟旧计时事件已经被循环取出、但在周期更新后才获得设置锁。
-	h.c.runCycle(ctx, triggerCycle)
+	h.c.runCycle(ctx)
 	assertDeadline(longDeadline)
 	assertCalls(2)
 
@@ -110,7 +111,7 @@ func TestCollectorScheduleResetsFromCommittedChange(t *testing.T) {
 	}
 	assertDeadline(time.Time{})
 	h.clock.Advance(24 * time.Hour)
-	h.c.runCycle(ctx, triggerCycle)
+	h.c.runCycle(ctx)
 	assertCalls(2)
 
 	save(true, true, 5)

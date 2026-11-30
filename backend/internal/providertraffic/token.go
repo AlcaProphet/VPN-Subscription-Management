@@ -36,16 +36,10 @@ func (c *Collector) accountSessionFor(id string) *accountSession {
 	return session
 }
 
-// syncAccountSessions 在持有 mu 时更新受配置变更影响的账号缓存。
+// syncAccountSessions 在持有 mu 时按账号的存续和凭据修订更新缓存。
 func (c *Collector) syncAccountSessions(settings Settings) {
-	revisions := make(map[string]string)
-	for _, binding := range settings.Hosts {
-		if binding.AccountID != "" {
-			revisions[binding.AccountID] = binding.accountRevision
-		}
-	}
 	for id, session := range c.accounts {
-		revision, exists := revisions[id]
+		revision, exists := settings.accountRevisions[id]
 		session.retired = !exists
 		if session.token.revision != revision {
 			session.token = cachedAccessToken{}

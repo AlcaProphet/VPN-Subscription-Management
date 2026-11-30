@@ -268,6 +268,17 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 | 验证 | `go build ./...`、`go vet ./...`、`go test ./...`、`go test -race -count=1 ./internal/providertraffic ./internal/store ./internal/server ./internal/backup` 和 `go run ./cmd/errgate` 通过。以 `go test -race -count=10 ./internal/providertraffic -run 'TestCollector(Schedule\|Async\|VPS\|Manual\|.*Publication\|AdvancedMode\|Total\|ConfigTrigger)'` 复跑调度、手动任务、续期及修订相关回归，通过。前端 `npm run build` 和 77 项定向测试通过，Vite 报告一个超过 600 kB 的产物分块。文档链接与 `git diff --check` 通过。 |
 | 后续验收 | Step 4 接入正式版 HTTP 读写及旧接口兼容，Step 5 接入管理设置和首页，Step 6 核验隔离容器与升级回退，Step 7 验收两家真实平台和双 V.PS 账号。 |
 
+### Step 2 和 Step 3 复核（2026-11-30）
+
+复核基线为 `beta` / `3ce5d13`。Step 2 使用当前 Go 迁移器复跑空库和四份隔离旧库样本，覆盖双平台绑定、旧版整库备份恢复、仅 V.PS 凭据及 V.PS 主机缺凭据。所有样本迁移、重开、版本登记、SQLite 完整性和外键检查通过。四份旧库均保留 34 张非追踪表及其数据、原密钥和可解密凭据、主机顺序和修订、三个持久化文件及版本链接。新副本位于 `~/Library/Caches/vpn-sub-build43/review-steps2-3.z1u1V5lf/`。
+
+| Step 3 问题 | 修复及回归 |
+| --- | --- |
+| 启动在首轮调度初始化前返回，首个设置请求可能先提交，随后首轮读取同一设置并重排周期。 | 启动在设置锁内安排首轮和下一次周期后返回，出站收集仍在后台执行。回归在 `Start` 返回时直接核对初始截止时间，再检查保存周期、同值、旧计时事件和暂停。修复前复现截止时间为空。[调度回归](backend/internal/providertraffic/schedule_test.go) |
+| 账号缓存从主机关联推断账号是否存在。解绑最后一台主机后，仍存在的账号重新绑定时会额外续期。 | 读取设置时一并获得包括无主机账号在内的凭据修订。仅账号删除或凭据修订变化时，因设置变更清理对应的缓存。回归经过解绑、自动周期和重新绑定，验证两次资源查询只做一次续期，修复前实测两次续期。[账号回归](backend/internal/providertraffic/accounts_collection_test.go) |
+
+修复后，共同门禁和 `go run ./cmd/errgate` 通过。`providertraffic`、`store`、`backup`、`config`、`dataclear`、`server` 的 `-race -count=1` 均通过。调度、手动任务、V.PS 续期及修订相关用例通过 `-race -count=10`。前端四个定向套件共 77 项测试通过，构建仍报告一个超过 600 kB 的分块。Step 2 和 Step 3 本地复核通过。
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-11-30 | 根据 Design8、构建前研究和用户确认，建立 Step 0～7 的构建与发布验收计划。 |
@@ -276,3 +287,4 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 | v1.3 | 2026-11-30 | Step 1 本地验收通过，记录平台目录、适配分流、请求合同和兼容性证据。 |
 | v1.4 | 2026-11-30 | Step 2 本地验收通过，记录正式迁移、账号与快照、配置覆盖、清空和备份证据。 |
 | v1.5 | 2026-11-30 | Step 3 本地验收通过，记录调度、账号续期、手动任务及快照回写。 |
+| v1.6 | 2026-11-30 | 复核 Step 2 的前向迁移，修复 Step 3 的启动调度顺序和无主机 V.PS 账号缓存。 |

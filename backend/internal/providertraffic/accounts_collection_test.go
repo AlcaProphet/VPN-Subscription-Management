@@ -191,3 +191,70 @@ func TestCollectorVPSAccountsRotateIndependently(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectorVPSReattachingLastHostKeepsValidAccessToken(t *testing.T) {
+	h := newCollectorHarness(t)
+	ctx := context.Background()
+	settings, err := h.c.CreateVPSAccountWithHost(ctx, "账号", "synthetic-refresh",
+		SaveHostInput{Name: "首台主机", InstanceID: "2001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := settings.Hosts[0]
+	access := syntheticJWTValue(t, map[string]any{"exp": h.clock.Now().Add(time.Hour).Unix()})
+	var renewals, queries atomic.Int32
+	setTestVPSFetcher(h.c, &fakeVPS{
+		refresh: func(context.Context, string) (TokenPair, error) {
+			renewals.Add(1)
+			return TokenPair{Token: access, Refresh: "synthetic-rotated"}, nil
+		},
+		fetch: func(_ context.Context, _, token string) (TrafficSample, error) {
+			if token != access {
+				t.Error("资源请求应使用该账号的 Access Token")
+			}
+			queries.Add(1)
+			return TrafficSample{Remaining: 1, Unit: UnitGB}, nil
+		},
+	})
+	waitIdle := func() {
+		t.Helper()
+		waitForCondition(t, 5*time.Second, func() bool {
+			h.c.mu.Lock()
+			defer h.c.mu.Unlock()
+			return len(h.c.state) == 0
+		}, "该账号主机采集完成")
+	}
+	settings, err = h.c.SaveUsageHost(ctx, SaveHostInput{Provider: host.Provider, ID: host.ID,
+		Name: host.Name, InstanceID: host.InstanceID, Revision: &host.EditRevision, Enabled: true,
+		Credential: CredentialInput{Omitted: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host = settings.Hosts[0]
+	h.setTotal(t, true)
+	h.start(t)
+	h.waitCycle(t)
+	waitIdle()
+	if renewals.Load() != 1 || queries.Load() != 1 {
+		t.Fatalf("首采续期 = %d，资源查询 = %d", renewals.Load(), queries.Load())
+	}
+	if _, err := h.c.ClearHost(ctx, host.Provider, host.ID, host.EditRevision); err != nil {
+		t.Fatal(err)
+	}
+	h.tick(t)
+	in := SaveHostInput{Provider: host.Provider, AccountID: host.AccountID, Name: "替换主机",
+		InstanceID: "2002", Credential: CredentialInput{Omitted: true}}
+	settings, err = h.c.SaveUsageHost(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := settings.Hosts[0]
+	in.ID, in.Revision, in.Enabled = replacement.ID, &replacement.EditRevision, true
+	if _, err := h.c.SaveUsageHost(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle()
+	if renewals.Load() != 1 || queries.Load() != 2 {
+		t.Fatalf("保留账号后应复用有效令牌，续期 = %d，资源查询 = %d", renewals.Load(), queries.Load())
+	}
+}

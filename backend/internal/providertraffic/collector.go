@@ -164,9 +164,12 @@ func NewCollector(svc *Service, cfg *config.Service, lg *slog.Logger) *Collector
 	}
 }
 
-// Start 启动首轮采集与站点周期循环。重复启动为空操作；停止后不可重新启动。
+// Start 安排首轮采集和下一次周期后返回；出站请求在后台执行。
+// 重复启动为空操作；停止后不可重新启动。
 // ctx 应为正常服务的运行上下文，服务停止时应已取消或由 Stop 取消。
 func (c *Collector) Start(ctx context.Context) error {
+	c.settingsMu.Lock()
+	defer c.settingsMu.Unlock()
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
@@ -186,6 +189,7 @@ func (c *Collector) Start(ctx context.Context) error {
 	root := c.root
 	c.mu.Unlock()
 	c.log.Info("服务器剩余流量采集服务已启动")
+	c.scheduleCycle(root, triggerStartup)
 	go c.loop(root)
 	return nil
 }
@@ -487,7 +491,6 @@ func (c *Collector) setDeadline(settings Settings) {
 
 func (c *Collector) loop(ctx context.Context) {
 	defer c.wg.Done()
-	c.runCycle(ctx, triggerStartup)
 	for {
 		c.settingsMu.Lock()
 		deadline := c.deadline
@@ -505,17 +508,22 @@ func (c *Collector) loop(ctx context.Context) {
 			stopTimer()
 		case <-next:
 			stopTimer()
-			c.runCycle(ctx, triggerCycle)
+			c.runCycle(ctx)
 		}
 	}
 }
 
-func (c *Collector) runCycle(ctx context.Context, source triggerSource) {
+func (c *Collector) runCycle(ctx context.Context) {
 	c.settingsMu.Lock()
-	if source == triggerCycle && c.testCycle == nil && (c.deadline.IsZero() || c.now().Before(c.deadline)) {
-		c.settingsMu.Unlock()
+	defer c.settingsMu.Unlock()
+	if c.testCycle == nil && (c.deadline.IsZero() || c.now().Before(c.deadline)) {
 		return
 	}
+	c.scheduleCycle(ctx, triggerCycle)
+}
+
+// scheduleCycle 读取设置并安排本轮请求，调用方持有 settingsMu。
+func (c *Collector) scheduleCycle(ctx context.Context, source triggerSource) {
 	settings, err := c.svc.GetSettings(ctx)
 	if err != nil {
 		c.log.Warn("读取流量采集设置失败", "err", err)
@@ -531,7 +539,6 @@ func (c *Collector) runCycle(ctx context.Context, source triggerSource) {
 			}
 		}
 	}
-	c.settingsMu.Unlock()
 	if c.testOnCycle != nil {
 		c.testOnCycle()
 	}
