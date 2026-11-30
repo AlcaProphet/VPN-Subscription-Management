@@ -1,12 +1,12 @@
 # Build43 — 云服务商流量用量正式版
 
-> 2026-11-30。当前为构建计划，基线为 `beta` / `c4403a4`，升级来源为 `v4.1.7`（`c107a1f`）。承接 [Design8](Design8.md)、[Build41](docs/reports/Build/Build41.md) 和 [Build42](docs/reports/Build/Build42.md)，工程约束见 [AGENTS.md](AGENTS.md)。
+> 2026-11-30。构建计划基于 `beta` / `c4403a4`，Step 0 执行基线为 `1abf141`，升级来源为 `v4.1.7`（`c107a1f`）。承接 [Design8](Design8.md)、[Build41](docs/reports/Build/Build41.md) 和 [Build42](docs/reports/Build/Build42.md)，工程约束见 [AGENTS.md](AGENTS.md)。
 
 ## 一、构建进度与依赖
 
 | Step | 交付 | 状态 |
 | --- | --- | --- |
-| 0 | 基线复核、迁移前置核实和测试数据准备 | ☐ 未开始 |
+| 0 | 基线复核、迁移前置核实和测试数据准备 | ☑ 已验收（2026-11-30） |
 | 1 | 平台目录和适配器归口 | ☐ 未开始 |
 | 2 | 账号、主机、最新快照和前向迁移 | ☐ 未开始 |
 | 3 | 账号续期、采集周期、手动任务和结果写回 | ☐ 未开始 |
@@ -41,7 +41,7 @@ git diff --check
 | 升级 | 默认前向迁移保留绑定、密文、修订和设置。仅重置追踪是独立恢复路径。用户、系统配置、订阅、规则和其他持久化数据必须通过完整保留校验。 |
 | 发布验收 | **两个不同真实 V.PS 账号各自完成续期和采集验证，作为发布条件。** 模拟双账号可用于工程验收。两家平台均需在候选容器与面板对账。 |
 
-Design8 §三仍记录默认启用建议，§6.3 的 25 秒是旧页面同步等待参数，§八尚未明确双真实账号发布门槛。上述三项以用户在构建前复核中的明确决策为准，Step 0 同步这些段落。[Design8 §三](Design8.md#三添加主机与管理凭据) · [Design8 §6.3](Design8.md#63-周期保存与接口兼容) · [Design8 §八](Design8.md#八验收目标)
+Step 0 已将新主机默认停用、立即采集异步受理和双真实 V.PS 账号发布门槛同步到设计及关联流程。25 秒保留为 `v4.1.7` 页面同步等待参数。[Design8 §三](Design8.md#三添加主机与管理凭据) · [Design8 §6.3](Design8.md#63-周期保存与接口兼容) · [Design8 §八](Design8.md#八验收目标)
 
 ### 影响范围与处理
 
@@ -84,10 +84,10 @@ Design8 §三仍记录默认启用建议，§6.3 的 25 秒是旧页面同步等
 ### Step 2 — 前向迁移、账号关系和快照存储
 
 - **目标**　落库站点设置、多个账号、主机绑定和最新快照，使旧库可以安全升级。
-- **前置条件**　Step 1 通过，Service ID 唯一约束的处理已明确，当前迁移末尾已复核。
+- **前置条件**　Step 1 通过，当前迁移末尾已复核。用户已确认 V.PS Service ID 在全平台唯一，主机表沿用 `UNIQUE (provider, instance_id)`。
 - **产出文件与操作**　在 `backend/migrations/` 追加候选 `0004_provider_traffic_usage.sql`，调整 [存储服务](backend/internal/providertraffic/service.go) 和相关测试。同步现行应用的读写查询，保持本步完成后旧站内入口可运行。历史 `0003` 合同测试固定在 `0001–0003`，正式合同覆盖新链。复核 [配置覆盖](backend/internal/config/export.go#L796)、[清空](backend/internal/dataclear/dataclear.go#L65) 和 [整库备份](backend/internal/backup/backup.go#L31) 的真实入口。
 - **参考流程**　`旧表改名 → 创建设置、账号、主机、快照 → 复制设置、原密文和主机 → 删除旧子表与旧根表 → 同事务登记版本`。新建 V.PS 账号及首台主机使用一次 `TxImmediate`。同设置、同平台账号外键约束归属，快照按主机和当前绑定修订读取。迁移保留旧共享凭据对应的账号，即使目前没有主机。旧库只有主机时保留绑定并标记待补凭据。
-- **验收标准**　空库与真实 `0001–0003` 链均可打开，含两家绑定、仅 V.PS 凭据及缺凭据旧库。迁移前后原密文可解密，主机 ID、开关、折半和编辑修订保留。失败注入时结构、数据和版本一起回滚，重试及重复打开幂等。重复绑定失败时首台主机与新账号一起回滚。有关联主机的账号不可单独删除，删除主机级联清除快照，删除设置根只清理追踪表。快照测试区分零值、无成功样本与上次成功，配置覆盖失败仍保留原数据。
+- **验收标准**　空库与真实 `0001–0003` 链均可打开，含两家绑定、仅 V.PS 凭据及缺凭据旧库。迁移前后原密文可解密，主机 ID、开关、折半和编辑修订保留。失败注入时结构、数据和版本一起回滚，重试及重复打开幂等。同一 V.PS Service ID 在同账号和跨账号重复绑定时均被拒绝。新建账号并添加首台主机时遇到此冲突，两项写入一起回滚。有关联主机的账号不可单独删除，删除主机级联清除快照，删除设置根只清理追踪表。快照测试区分零值、无成功样本与上次成功，配置覆盖失败仍保留原数据。
 - **验证命令**　共同门禁及以下命令。
 
   ```sh
@@ -187,6 +187,55 @@ Design8 §三仍记录默认启用建议，§6.3 的 25 秒是旧页面同步等
 
 各 Step 通过后记录日期、执行基线、结果、证据位置和遗留项。真实平台、回退及本地模拟各自记录实际结果。构建与验收全部完成后，按仓库约定归档本文件。
 
+### Step 0 验收记录（2026-11-30）
+
+| 检查 | 结果 |
+| --- | --- |
+| 提交与范围 | 开始时 `beta`、`origin/beta` 同为 `1abf141c2273ea4eff695c2363048ab5c42e751c`，工作区干净。`v4.1.7` 解析为 `c107a1ff3405a6f0bd9722a67cdb8f201e906ec9`。`git diff --exit-code v4.1.7..1abf141 -- backend frontend Dockerfile .github` 通过。Step 0 更新本构建记录及 Design8。 |
+| 迁移链 | 旧标签和当前基线均为 `0001_initial_schema.sql` → `0002_provider_traffic.sql` → `0003_provider_traffic_hosts.sql`。Step 2 候选编号为 `0004`。[迁移目录](backend/migrations/) |
+| 后端基线 | 按 Step 0 命令以 Go 1.26.4 运行六个包的 `-race -count=1`，`providertraffic`、`store`、`server`、`backup`、`config`、`dataclear` 均通过。 |
+| 前端基线 | `npm test -- home-view settings-view provider-traffic` 通过，4 个测试文件、77 项用例。 |
+| 文档检查 | `node scripts/check-md-links.mjs Build43.md Design8.md` 检查 77 个仓库内链接，均有效。`git diff --check` 通过。 |
+| 旧版发布镜像 | `gh run view 45315837893` 确认工作流成功且提交为 `c107a1f`。`docker buildx imagetools inspect ghcr.io/alcaprophet/vpnmanagement:v4.1.7` 确认 OCI 索引摘要 `sha256:2d6fa10e5f6e5b56986e6ea6d0416afb8dc227659bc954a6faf7eb0e0335b51d`，唯一可运行清单为 `linux/amd64`，摘要 `sha256:d8c9b1f0e3c0b4cc661a6c49937f6905fc9945a5a819a37e11440e87900026ab`。本机 Docker daemon 未运行，容器执行安排在 Step 6，使用 AMD64 环境或以对应源码构建适配当前架构的旧镜像。[v4.1.7 发布工作流](https://github.com/AlcaProphet/VPN-Subscription-Management/actions/runs/45315837893) |
+
+旧版路由已核对。下表管理路径相对 `/api/admin/settings/provider-traffic`，`/` 表示该路径本身。首页经会话校验，管理组叠加管理员校验，两组都先设置 `no-store`。后端基线通过现有 HTTP 测试覆盖的权限、模式、主机与旧入口合同。[路由注册](backend/internal/server/provider_traffic.go#L53) · [路由测试](backend/internal/server/provider_traffic_test.go#L310)
+
+| 用途 | 方法与旧路径 |
+| --- | --- |
+| 首页与管理读取 | `GET /api/home/provider-traffic`、管理 `GET /` |
+| 站点与旧按平台写入 | `PUT /`、`PUT` / `DELETE /:provider`、`POST /:provider/refresh` |
+| 多主机写入 | `POST /hosts/:provider`、`PUT` / `DELETE /hosts/:provider/:host`、`POST /hosts/:provider/:host/refresh` |
+| 共享账号写入 | `PUT` / `DELETE /accounts/vps` |
+
+**隔离样本。** 从 `git archive v4.1.7 backend` 导出源码，以旧版迁移器、配置加密、流量设置、版本和备份服务构造样本。样本、生成器和验证脚本保存在本机 `~/Library/Caches/vpn-sub-build43/step0-c107a1f.yBkZDPJ2/`，生成器为 `backend/cmd/build43fixture/main.go`，验证脚本为 `verify_samples.py`。样本均为合成数据。以下路径相对于该目录。
+
+| 样本 | 数据与检查 |
+| --- | --- |
+| `samples/empty-data/` | 无 SQLite 文件的空目录，供空库和 Setup 验收。 |
+| `samples/v4.1.7-data/` | 使用 `app-prod.db` 和 `0001–0003`。含本地管理员、已分组成员、签名密钥、加密 SMTP 配置、用户用量、订阅、规则、下载令牌和公开资源。追踪已开启，包含一台搬瓦工、一个共享 V.PS 账号及两台启停不同的 V.PS 主机，覆盖折半和双修订。 |
+| `samples/v4.1.7-backup.tar.gz` | 旧版整库备份，SHA-256 为 `ebf1ccf7885bdd07e5bd86bd20012173b23b85607b094e2d42cdebf982055a04`。展开到隔离目录后将归档内的 `app.db` 改名为 `app-prod.db`。恢复副本与原库的 37 张表及其结构逐项一致，3 个文件和版本指针一致。原库与恢复副本均通过 SQLite 完整性、外键、角色和分组对应的密码核验，以及 SMTP 和两家合成凭据解密。 |
+| `samples/v4.1.7-vps-account-only/` 与 `samples/v4.1.7-vps-hosts-without-credential/` | 从旧库复制并只调整 V.PS 追踪状态。分别验证仅有共享凭据，以及有两台 V.PS 主机但无共享凭据。两份均通过迁移版本、SQLite 完整性及外键检查。 |
+
+样本验收命令在上述材料目录运行。`seed` 需要尚未创建的目标目录，验证脚本从 `samples/` 读取旧库，并使用新的目标目录展开备份。
+
+```sh
+(cd backend && go build -o ../build43fixture ./cmd/build43fixture)
+./build43fixture seed "$PWD/samples"
+./build43fixture verify "$PWD/samples/v4.1.7-data"
+python3 verify_samples.py "$PWD/restored-v4.1.7-baseline"
+shasum -a 256 samples/v4.1.7-backup.tar.gz
+```
+
+**隔离出站方案。** Go 基线复用注入的 `http.RoundTripper` 和采集替身，覆盖两家固定请求及轮换链，在进程内返回样本。[上游测试传输](backend/internal/providertraffic/upstream_test.go#L27) · [续期回归](backend/internal/providertraffic/collector_vps_test.go#L239)
+
+Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network none`。需采集及浏览器访问时，将应用、HTTPS 模拟服务及测试客户端接入同一个 `docker network create --internal` 网络。模拟服务使用 `api.64clouds.com` 和 `vps.hosting` 网络别名，应用容器只读挂载测试 CA 并通过 `SSL_CERT_FILE` 信任它，清除容器代理变量。按原方法和路径模拟 KiwiVM 服务信息、V.PS Token 续期及资源读取，为两个模拟账号分别维护轮换状态。以停止模拟服务后采集失败作为隔离负对照。仅使用合成数据，保留每轮请求计数、受控结果和站内状态。容器和浏览器验收在 Step 6 执行。
+
+**Step 2 唯一约束已确认。** 2026-11-30 用户确认 V.PS Service ID 在全平台唯一。Step 2 沿用 `0003` 的 `UNIQUE (provider, instance_id)`，同一 Service ID 只能绑定一次，换用另一个站内 V.PS 账号仍受该约束。恢复副本已实测旧版约束拒绝重复 Service ID，跨账号场景由 Step 2 回归。V.PS 已用量、总量及稳定上游账号标识继续作为研究项。[旧版唯一约束](backend/migrations/0003_provider_traffic_hosts.sql)
+
+**Step 7 授权待确认。** 授权来源目前为 Build42 中用户对历史实测的确认，V.PS 证据范围是同一账号下的两个 Service ID。本轮尚无授权记录可确认目标搬瓦工实例和两个不同的真实 V.PS 账号。Step 7 开始前由账号持有人确认实例与操作权限，并为每个 V.PS 账号准备一台可对账实例及独占的轮换凭据。届时由授权人员在候选容器的管理页输入凭据，验收只记录脱敏账号代称和结果。[Build42 历史验收](docs/reports/Build/Build42.md#step-2--两家真实平台与目标容器)
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-11-30 | 根据 Design8、构建前研究和用户确认，建立 Step 0～7 的构建与发布验收计划。 |
+| v1.1 | 2026-11-30 | Step 0 基线验收通过，保留旧版样本与备份，记录隔离出站和 Step 2、Step 7 的前置核实项。 |
+| v1.2 | 2026-11-30 | 用户确认 V.PS Service ID 在全平台唯一，明确 Step 2 唯一约束和跨账号重复绑定验收。 |
