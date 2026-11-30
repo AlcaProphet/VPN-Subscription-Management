@@ -21,6 +21,7 @@ import (
 // providerTrafficSettingsReader 提供已提交的本地设置读取；由 providertraffic.Service 实现。
 type providerTrafficSettingsReader interface {
 	GetSettings(ctx context.Context) (providertraffic.Settings, error)
+	SupportsProvider(providertraffic.Provider) bool
 }
 
 // providerTrafficCollector 是接入层所需的采集器能力；写入由 Collector 统一完成提交与调度交接。
@@ -42,12 +43,6 @@ type ProviderTrafficHandler struct {
 	settingsSvc providerTrafficSettingsReader
 	collector   providerTrafficCollector
 	cfg         *config.Service
-}
-
-// providerTrafficProviders 是两家固定展示顺序。
-var providerTrafficProviders = [...]providertraffic.Provider{
-	providertraffic.ProviderKiwiVM,
-	providertraffic.ProviderVPS,
 }
 
 // RegisterProviderTrafficRoutes 注册首页只读与管理端设置路由。
@@ -225,10 +220,10 @@ func (h *ProviderTrafficHandler) refresh(c *gin.Context) {
 	OK(c, newProviderTrafficAdminResult(result))
 }
 
-// provider 校验路径中的固定平台枚举。
+// provider 按内置目录校验路径中的平台标识。
 func (h *ProviderTrafficHandler) provider(c *gin.Context) (providertraffic.Provider, bool) {
-	provider, ok := parseProviderTrafficProvider(c.Param("provider"))
-	if !ok {
+	provider := providertraffic.Provider(c.Param("provider"))
+	if !h.settingsSvc.SupportsProvider(provider) {
 		Fail(c, http.StatusBadRequest, "未知的服务商")
 		return "", false
 	}
@@ -265,13 +260,12 @@ func (h *ProviderTrafficHandler) requireWritable(c *gin.Context) bool {
 	return true
 }
 
-// settingsView 固定按两家顺序组装设置；结果只在与当前绑定修订匹配时返回。
+// settingsView 按目录顺序投影已提交设置；结果只在与当前绑定修订匹配时返回。
 func (h *ProviderTrafficHandler) settingsView(settings providertraffic.Settings) providerTrafficSettingsView {
-	providers := make([]providerTrafficBindingView, 0, len(providerTrafficProviders))
-	for _, provider := range providerTrafficProviders {
-		binding := bindingFromProviderTrafficSettings(settings, provider)
+	providers := make([]providerTrafficBindingView, 0, len(settings.Providers))
+	for _, binding := range settings.Providers {
 		item := providerTrafficBindingView{
-			Provider:             string(provider),
+			Provider:             string(binding.Provider),
 			Enabled:              binding.Enabled,
 			CredentialConfigured: binding.CredentialConfigured,
 		}
@@ -311,16 +305,6 @@ func (h *ProviderTrafficHandler) settingsView(settings providertraffic.Settings)
 		Hosts:      hosts,
 		VPSAccount: providerTrafficAccountView{Configured: settings.VPSRevision != "", Revision: settings.VPSRevision},
 	}
-}
-
-// bindingFromProviderTrafficSettings 按平台取已提交绑定；缺失时按未绑定处理。
-func bindingFromProviderTrafficSettings(settings providertraffic.Settings, provider providertraffic.Provider) providertraffic.ProviderBinding {
-	for _, binding := range settings.Providers {
-		if binding.Provider == provider {
-			return binding
-		}
-	}
-	return providertraffic.ProviderBinding{Provider: provider}
 }
 
 // emptyProviderTrafficSettings 是模式不可用时的固定响应。
@@ -521,17 +505,6 @@ func providerTrafficCredentialField(fields map[string]json.RawMessage) (provider
 
 func isProviderTrafficJSONNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-}
-
-func parseProviderTrafficProvider(raw string) (providertraffic.Provider, bool) {
-	switch providertraffic.Provider(raw) {
-	case providertraffic.ProviderKiwiVM:
-		return providertraffic.ProviderKiwiVM, true
-	case providertraffic.ProviderVPS:
-		return providertraffic.ProviderVPS, true
-	default:
-		return "", false
-	}
 }
 
 // failProviderTraffic 将业务错误映射为冻结合同的站内状态码；未知错误按 500 通用正文。

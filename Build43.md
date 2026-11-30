@@ -7,7 +7,7 @@
 | Step | 交付 | 状态 |
 | --- | --- | --- |
 | 0 | 基线复核、迁移前置核实和测试数据准备 | ☑ 已验收（2026-11-30） |
-| 1 | 平台目录和适配器归口 | ☐ 未开始 |
+| 1 | 平台目录和适配器归口 | ☑ 已验收（2026-11-30） |
 | 2 | 账号、主机、最新快照和前向迁移 | ☐ 未开始 |
 | 3 | 账号续期、采集周期、手动任务和结果写回 | ☐ 未开始 |
 | 4 | 新管理接口、旧接口兼容及首页数据合同 | ☐ 未开始 |
@@ -234,8 +234,20 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 
 **Step 7 授权待确认。** 授权来源目前为 Build42 中用户对历史实测的确认，V.PS 证据范围是同一账号下的两个 Service ID。本轮尚无授权记录可确认目标搬瓦工实例和两个不同的真实 V.PS 账号。Step 7 开始前由账号持有人确认实例与操作权限，并为每个 V.PS 账号准备一台可对账实例及独占的轮换凭据。届时由授权人员在候选容器的管理页输入凭据，验收只记录脱敏账号代称和结果。[Build42 历史验收](docs/reports/Build/Build42.md#step-2--两家真实平台与目标容器)
 
+### Step 1 验收记录（2026-11-30）
+
+| 检查 | 结果 |
+| --- | --- |
+| 提交与范围 | 执行基线为 `beta` / `5fa1936ecc7beb35148dd9ecc3feea2cf3147caf`，开始时工作树干净。本步交付在本地工作树。 |
+| 平台目录 | 平台 ID、标签、实例校验、凭据归属、指标能力及适配器归入同一目录，服务与路由复用目录校验。元数据按搬瓦工、V.PS 顺序返回副本，旧设置、主机和首页读取继续使用原接口结构。[内置平台目录](backend/internal/providertraffic/catalog.go) · [目录回归](backend/internal/providertraffic/catalog_test.go) |
+| 采集与协议 | 两家各自最多执行两条并行采集链。回归验证固定 HTTPS 请求形态、拒绝重定向、单次 8 秒及 256 KiB 限读，以及 V.PS 轮换凭据先入库再查资源。KiwiVM 适配器样本含 GiB 已用量、总量和余量，V.PS 样本含 GB 余量。旧接口继续投影余量。[并发回归](backend/internal/providertraffic/collector_hosts_test.go) · [KiwiVM 回归](backend/internal/providertraffic/kiwivm_test.go) · [V.PS 回归](backend/internal/providertraffic/vps_test.go) · [请求限制回归](backend/internal/providertraffic/upstream_test.go) |
+| 扩展与未知平台 | 合成平台只添加平台定义和适配器，复用实例校验、主机凭据、并发槽位和自动采集。临时测试库仅在写入合成主机时绕过历史 `0003` 的固定平台约束。未知平台在服务和 HTTP 路径均拒绝。[合成平台回归](backend/internal/providertraffic/catalog_test.go) · [HTTP 回归](backend/internal/server/provider_traffic_test.go) |
+| 验证 | `go build ./...`、`go vet ./...`、`go test ./...`、`go test -race -count=1 ./internal/providertraffic ./internal/server` 和 `go run ./cmd/errgate` 通过。前端 `npm run build` 通过，Vite 报告一个超过 600 kB 的产物分块。定向前端 4 个文件、77 项测试通过。文档 87 个仓库内链接及 `git diff --check` 通过。 |
+| 后续验收 | Step 2 实施前向迁移，Step 3 按账号隔离续期，Step 4 投影目录，Step 5 接入前端，Step 7 对真实平台复验。 |
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-11-30 | 根据 Design8、构建前研究和用户确认，建立 Step 0～7 的构建与发布验收计划。 |
 | v1.1 | 2026-11-30 | Step 0 基线验收通过，保留旧版样本与备份，记录隔离出站和 Step 2、Step 7 的前置核实项。 |
 | v1.2 | 2026-11-30 | 用户确认 V.PS Service ID 在全平台唯一，明确 Step 2 唯一约束和跨账号重复绑定验收。 |
+| v1.3 | 2026-11-30 | Step 1 本地验收通过，记录平台目录、适配分流、请求合同和兼容性证据。 |

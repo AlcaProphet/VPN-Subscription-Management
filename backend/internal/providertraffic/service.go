@@ -20,14 +20,6 @@ import (
 	"vpn-sub/internal/store"
 )
 
-// Provider 是固定的服务商枚举；顺序固定为 kiwivm → vps。
-type Provider string
-
-const (
-	ProviderKiwiVM Provider = "kiwivm"
-	ProviderVPS    Provider = "vps"
-)
-
 var (
 	// ErrUnknownProvider 表示服务商枚举不在固定范围内。
 	ErrUnknownProvider = errors.New("未知的服务商")
@@ -120,21 +112,37 @@ type settingsChange struct {
 
 // Service 是服务器剩余流量的本地存储服务。
 type Service struct {
-	store *store.Store
-	cfg   *config.Service
-	log   *slog.Logger
+	store   *store.Store
+	cfg     *config.Service
+	log     *slog.Logger
+	catalog providerCatalog
 	// newRevision 生成不可复用的绑定修订号；测试可替换。
 	newRevision func() (string, error)
 }
 
 // NewService 构造本地存储服务。
 func NewService(st *store.Store, cfg *config.Service, lg *slog.Logger) *Service {
-	return &Service{store: st, cfg: cfg, log: lg, newRevision: generateRevision}
+	return &Service{store: st, cfg: cfg, log: lg, catalog: builtinProviderCatalog(), newRevision: generateRevision}
+}
+
+// SupportsProvider 检查平台是否在当前内置目录中。
+func (s *Service) SupportsProvider(provider Provider) bool {
+	_, ok := s.catalog.lookup(provider)
+	return ok
+}
+
+// ProviderCatalog 返回按展示顺序排列的元数据副本。
+func (s *Service) ProviderCatalog() []ProviderMetadata {
+	metadata := make([]ProviderMetadata, 0, len(s.catalog))
+	for _, definition := range s.catalog {
+		metadata = append(metadata, definition.ProviderMetadata)
+	}
+	return metadata
 }
 
 // GetSettings 读取已提交的本地设置；无记录视为总开关关闭且两家未绑定。
 func (s *Service) GetSettings(ctx context.Context) (Settings, error) {
-	return readSettings(ctx, s.store.DB())
+	return s.readSettings(ctx, s.store.DB())
 }
 
 // SetEnabled 只保存总开关；正常服务的设置入口使用 Collector.SetEnabled 交接调度。
@@ -172,10 +180,11 @@ func (s *Service) saveBinding(ctx context.Context, in SaveBindingInput) (setting
 }
 
 func (s *Service) saveHost(ctx context.Context, in SaveHostInput, legacy bool) (settingsChange, error) {
-	if providerIndex(in.Provider) < 0 {
+	definition, ok := s.catalog.lookup(in.Provider)
+	if !ok {
 		return settingsChange{}, ErrUnknownProvider
 	}
-	if !validInstanceID(in.InstanceID) {
+	if !definition.validateInstance(in.InstanceID) {
 		return settingsChange{}, ErrInvalidInstanceID
 	}
 	in.Name = strings.TrimSpace(in.Name)
@@ -185,7 +194,8 @@ func (s *Service) saveHost(ctx context.Context, in SaveHostInput, legacy bool) (
 	if err := validateCredentialInput(in.Credential); err != nil {
 		return settingsChange{}, err
 	}
-	if !legacy && in.Provider == ProviderVPS && !in.Credential.Omitted {
+	accountCredential := definition.CredentialScope == CredentialAccount
+	if !legacy && accountCredential && !in.Credential.Omitted {
 		return settingsChange{}, ErrInvalidCredential
 	}
 	return s.changeSettings(ctx, func(tx *sql.Tx) error {
@@ -202,7 +212,7 @@ func (s *Service) saveHost(ctx context.Context, in SaveHostInput, legacy bool) (
 			in.Name = current.Name
 			in.HalfRemaining = current.HalfRemaining
 			if creating {
-				in.Name = providerLabel(in.Provider)
+				in.Name = definition.Label
 			}
 		}
 		if creating {
@@ -219,11 +229,11 @@ func (s *Service) saveHost(ctx context.Context, in SaveHostInput, legacy bool) (
 			return ErrRevisionConflict
 		}
 		targetChanged := creating || current.InstanceID != in.InstanceID
-		if (in.Provider == ProviderKiwiVM || legacy) && targetChanged && in.Credential.Omitted {
+		if (!accountCredential || legacy) && targetChanged && in.Credential.Omitted {
 			return ErrCredentialRequired
 		}
 
-		if in.Provider == ProviderVPS {
+		if accountCredential {
 			var account sql.NullString
 			if err := tx.QueryRowContext(ctx, `SELECT vps_revision FROM provider_traffic_settings WHERE id = 1`).Scan(&account); err != nil {
 				return fmt.Errorf("读取 V.PS 账号修订失败: %w", err)
@@ -231,7 +241,7 @@ func (s *Service) saveHost(ctx context.Context, in SaveHostInput, legacy bool) (
 			if legacy && !in.Credential.Omitted {
 				var otherHosts bool
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provider_traffic_hosts
-					WHERE provider = 'vps' AND id <> ?)`, key.id).Scan(&otherHosts); err != nil {
+					WHERE provider = ? AND id <> ?)`, key.provider, key.id).Scan(&otherHosts); err != nil {
 					return fmt.Errorf("检查 V.PS 主机失败: %w", err)
 				}
 				if otherHosts {
@@ -264,7 +274,7 @@ func (s *Service) saveHost(ctx context.Context, in SaveHostInput, legacy bool) (
 			if err != nil {
 				return fmt.Errorf("加密服务商凭据失败: %w", err)
 			}
-			if in.Provider == ProviderVPS {
+			if accountCredential {
 				if err := writeVPSAccount(ctx, tx, encrypted, revision); err != nil {
 					return err
 				}
@@ -292,13 +302,6 @@ func (s *Service) saveHost(ctx context.Context, in SaveHostInput, legacy bool) (
 	})
 }
 
-func providerLabel(provider Provider) string {
-	if provider == ProviderKiwiVM {
-		return "搬瓦工"
-	}
-	return "V.PS"
-}
-
 // ClearBinding 解除旧版接口对应的单台主机。
 func (s *Service) ClearBinding(ctx context.Context, provider Provider, revision string) (Settings, error) {
 	change, err := s.clearHost(ctx, legacyKey(provider), revision, true)
@@ -306,7 +309,8 @@ func (s *Service) ClearBinding(ctx context.Context, provider Provider, revision 
 }
 
 func (s *Service) clearHost(ctx context.Context, key hostKey, revision string, legacy bool) (settingsChange, error) {
-	if providerIndex(key.provider) < 0 {
+	definition, ok := s.catalog.lookup(key.provider)
+	if !ok {
 		return settingsChange{}, ErrUnknownProvider
 	}
 	if revision == "" {
@@ -323,10 +327,10 @@ func (s *Service) clearHost(ctx context.Context, key hostKey, revision string, l
 		if _, err := tx.ExecContext(ctx, `DELETE FROM provider_traffic_hosts WHERE id = ?`, key.id); err != nil {
 			return fmt.Errorf("解除服务商绑定失败: %w", err)
 		}
-		if legacy && key.provider == ProviderVPS {
+		if legacy && definition.CredentialScope == CredentialAccount {
 			if _, err := tx.ExecContext(ctx, `UPDATE provider_traffic_settings
 				SET vps_credential_ciphertext = NULL, vps_revision = NULL WHERE id = 1
-				AND NOT EXISTS (SELECT 1 FROM provider_traffic_hosts WHERE provider = 'vps')`); err != nil {
+				AND NOT EXISTS (SELECT 1 FROM provider_traffic_hosts WHERE provider = ?)`, key.provider); err != nil {
 				return fmt.Errorf("清除 V.PS 账号失败: %w", err)
 			}
 		}
@@ -394,14 +398,14 @@ func (s *Service) changeSettings(ctx context.Context, write func(*sql.Tx) error)
 		if !available {
 			return ErrModeUnavailable
 		}
-		before, err := readSettings(ctx, tx)
+		before, err := s.readSettings(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if err := write(tx); err != nil {
 			return err
 		}
-		after, err := readSettings(ctx, tx)
+		after, err := s.readSettings(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -425,7 +429,7 @@ func (s *Service) withPublicationSettings(ctx context.Context, publish func(Sett
 		if !available {
 			return ErrDiscarded
 		}
-		settings, err := readSettings(ctx, tx)
+		settings, err := s.readSettings(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -461,16 +465,19 @@ func (s *Service) readBoolTx(ctx context.Context, tx *sql.Tx, key string) (bool,
 
 // UpdateCredentialByRevision 提交当前账号的续期结果，不改变账号修订。
 func (s *Service) UpdateCredentialByRevision(ctx context.Context, provider Provider, revision, credential string) (bool, error) {
+	definition, ok := s.catalog.lookup(provider)
+	if !ok {
+		return false, ErrUnknownProvider
+	}
 	var check, update string
-	switch provider {
-	case ProviderVPS:
+	args := []any{revision}
+	if definition.CredentialScope == CredentialAccount {
 		check = `SELECT 1 FROM provider_traffic_settings WHERE id = 1 AND vps_revision = ?`
 		update = `UPDATE provider_traffic_settings SET vps_credential_ciphertext = ? WHERE id = 1 AND vps_revision = ?`
-	case ProviderKiwiVM:
-		check = `SELECT 1 FROM provider_traffic_hosts WHERE id = 'kiwivm' AND revision = ?`
-		update = `UPDATE provider_traffic_hosts SET credential_ciphertext = ? WHERE id = 'kiwivm' AND revision = ?`
-	default:
-		return false, ErrUnknownProvider
+	} else {
+		check = `SELECT 1 FROM provider_traffic_hosts WHERE revision = ? AND provider = ? AND id = ?`
+		update = `UPDATE provider_traffic_hosts SET credential_ciphertext = ? WHERE revision = ? AND provider = ? AND id = ?`
+		args = append(args, provider, legacyKey(provider).id)
 	}
 	if revision == "" {
 		return false, nil
@@ -481,7 +488,7 @@ func (s *Service) UpdateCredentialByRevision(ctx context.Context, provider Provi
 	var updated bool
 	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		var one int
-		err := tx.QueryRowContext(ctx, check, revision).Scan(&one)
+		err := tx.QueryRowContext(ctx, check, args...).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -492,7 +499,7 @@ func (s *Service) UpdateCredentialByRevision(ctx context.Context, provider Provi
 		if err != nil {
 			return fmt.Errorf("加密服务商凭据失败: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, update, ciphertext, revision); err != nil {
+		if _, err := tx.ExecContext(ctx, update, append([]any{ciphertext}, args...)...); err != nil {
 			return fmt.Errorf("更新服务商凭据失败: %w", err)
 		}
 		updated = true
@@ -503,7 +510,8 @@ func (s *Service) UpdateCredentialByRevision(ctx context.Context, provider Provi
 
 // LoadCredential 读取旧版绑定，仅供采集模块和绑定校验使用。
 func (s *Service) LoadCredential(ctx context.Context, provider Provider) (instanceID, revision, credential string, err error) {
-	if providerIndex(provider) < 0 {
+	definition, ok := s.catalog.lookup(provider)
+	if !ok {
 		return "", "", "", ErrUnknownProvider
 	}
 	binding, err := readHost(ctx, s.store.DB(), legacyKey(provider))
@@ -514,7 +522,7 @@ func (s *Service) LoadCredential(ctx context.Context, provider Provider) (instan
 		return "", "", "", ErrNotBound
 	}
 	credentialRevision := binding.Revision
-	if provider == ProviderVPS {
+	if definition.CredentialScope == CredentialAccount {
 		credentialRevision = binding.VPSRevision
 	}
 	credential, err = s.loadCredential(ctx, binding.key(), credentialRevision)
@@ -525,9 +533,13 @@ func (s *Service) LoadCredential(ctx context.Context, provider Provider) (instan
 }
 
 func (s *Service) loadCredential(ctx context.Context, key hostKey, revision string) (string, error) {
+	definition, ok := s.catalog.lookup(key.provider)
+	if !ok {
+		return "", ErrUnknownProvider
+	}
 	var ciphertext string
 	var err error
-	if key.provider == ProviderVPS {
+	if definition.CredentialScope == CredentialAccount {
 		err = s.store.DB().QueryRowContext(ctx, `SELECT vps_credential_ciphertext
 			FROM provider_traffic_settings WHERE id = 1 AND vps_revision = ?`, revision).Scan(&ciphertext)
 	} else {
@@ -557,15 +569,17 @@ type rowQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func readSettings(ctx context.Context, q rowQuerier) (Settings, error) {
+func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, error) {
 	settings := Settings{
-		Providers: []ProviderBinding{{Provider: ProviderKiwiVM}, {Provider: ProviderVPS}},
+		Providers: make([]ProviderBinding, 0, len(s.catalog)),
 		Hosts:     []ProviderBinding{},
 	}
+	hosts := make(map[Provider][]ProviderBinding, len(s.catalog))
+	legacy := make(map[Provider]ProviderBinding, len(s.catalog))
 	rows, err := q.QueryContext(ctx, `SELECT s.enabled, s.vps_revision, h.id, h.provider,
 		h.instance_id, h.name, h.enabled, h.half_remaining, h.revision, h.edit_revision
 		FROM provider_traffic_settings s LEFT JOIN provider_traffic_hosts h ON h.settings_id = s.id
-		WHERE s.id = 1 ORDER BY h.provider, h.rowid`)
+		WHERE s.id = 1 ORDER BY h.rowid`)
 	if err != nil {
 		return Settings{}, fmt.Errorf("读取服务器剩余流量设置失败: %w", err)
 	}
@@ -583,19 +597,31 @@ func readSettings(ctx context.Context, q rowQuerier) (Settings, error) {
 		if !id.Valid {
 			continue
 		}
+		definition, ok := s.catalog.lookup(Provider(provider.String))
+		if !ok {
+			return Settings{}, ErrUnknownProvider
+		}
 		binding := ProviderBinding{
-			ID: id.String, Provider: Provider(provider.String), InstanceID: instance.String,
+			ID: id.String, Provider: definition.ID, InstanceID: instance.String,
 			Name: name.String, Enabled: hostEnabled.Bool, HalfRemaining: half.Bool,
 			Revision: revision.String, EditRevision: editRevision.String,
-			CredentialConfigured: Provider(provider.String) == ProviderKiwiVM || account.Valid,
+			CredentialConfigured: definition.CredentialScope == CredentialHost || account.Valid,
 		}
-		settings.Hosts = append(settings.Hosts, binding)
+		hosts[binding.Provider] = append(hosts[binding.Provider], binding)
 		if binding.ID == string(binding.Provider) {
-			settings.Providers[providerIndex(binding.Provider)] = binding
+			legacy[binding.Provider] = binding
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return Settings{}, fmt.Errorf("读取服务器剩余流量设置失败: %w", err)
+	}
+	for _, definition := range s.catalog {
+		binding, exists := legacy[definition.ID]
+		if !exists {
+			binding.Provider = definition.ID
+		}
+		settings.Providers = append(settings.Providers, binding)
+		settings.Hosts = append(settings.Hosts, hosts[definition.ID]...)
 	}
 	return settings, nil
 }
@@ -641,18 +667,6 @@ func validateCredentialInput(input CredentialInput) error {
 		return ErrInvalidCredential
 	}
 	return nil
-}
-
-func validInstanceID(value string) bool {
-	if value == "" || value[0] < '1' || value[0] > '9' {
-		return false
-	}
-	for i := 1; i < len(value); i++ {
-		if value[i] < '0' || value[i] > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func generateRevision() (string, error) {

@@ -154,6 +154,15 @@ func (s *providerTrafficStub) GetSettings(ctx context.Context) (providertraffic.
 	return defaultProviderTrafficTestSettings(), nil
 }
 
+func (s *providerTrafficStub) SupportsProvider(provider providertraffic.Provider) bool {
+	for _, binding := range defaultProviderTrafficTestSettings().Providers {
+		if binding.Provider == provider {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *providerTrafficStub) Results(ctx context.Context) ([]providertraffic.Result, error) {
 	if s.results != nil {
 		return s.results(ctx)

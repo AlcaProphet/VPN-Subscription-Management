@@ -73,26 +73,9 @@ const (
 	triggerManual  triggerSource = "manual"
 )
 
-func providerIndex(provider Provider) int {
-	switch provider {
-	case ProviderKiwiVM:
-		return 0
-	case ProviderVPS:
-		return 1
-	default:
-		return -1
-	}
-}
-
-// kiwiVMFetcher 与 vpsFetcher 是采集层对两个固定上游客户端的最小依赖；
-// 生产入口使用真实客户端，包内测试可注入可阻塞的合成响应。
-type kiwiVMFetcher interface {
-	FetchRemaining(ctx context.Context, instanceID, apiKey string) (TrafficSample, error)
-}
-
-type vpsFetcher interface {
-	RefreshToken(ctx context.Context, refreshToken string) (TokenPair, error)
-	FetchRemaining(ctx context.Context, instanceID, accessToken string) (TrafficSample, error)
+type collectorProvider struct {
+	upstreamAdapter
+	slots chan struct{}
 }
 
 type providerState struct {
@@ -125,14 +108,14 @@ func (r collectionRevision) matches(binding ProviderBinding) bool {
 
 // Collector 是基础模式服务器剩余流量的独立采集服务。
 // 启动首轮、固定周期、配置提交后触发和手动触发都复用同一条采集入口；
-// 每台主机最多一条在途请求链，两个平台各限两条并行请求链。
+// 每台主机最多一条在途请求链，各平台独立限并发。
 type Collector struct {
-	svc  *Service
-	cfg  *config.Service
-	log  *slog.Logger
-	kiwi kiwiVMFetcher
-	vps  vpsFetcher
-	now  func() time.Time
+	svc *Service
+	cfg *config.Service
+	log *slog.Logger
+	now func() time.Time
+
+	providers map[Provider]*collectorProvider
 
 	// settingsMu 串行化本模块设置提交和调度交接。
 	settingsMu sync.Mutex
@@ -147,7 +130,6 @@ type Collector struct {
 	state     map[hostKey]*providerState
 	token     cachedAccessToken
 	tokenGate chan struct{}
-	slots     [2]chan struct{}
 
 	// testCycle/testOnCycle 仅供包内测试注入可控周期与观察点；生产为零值。
 	testCycle   chan time.Time
@@ -156,16 +138,21 @@ type Collector struct {
 
 // NewCollector 构造采集服务；不自动启动，由正常服务装配在 Run 生命周期内调用 Start。
 func NewCollector(svc *Service, cfg *config.Service, lg *slog.Logger) *Collector {
+	providers := make(map[Provider]*collectorProvider, len(svc.catalog))
+	for _, definition := range svc.catalog {
+		providers[definition.ID] = &collectorProvider{
+			upstreamAdapter: definition.newAdapter(lg),
+			slots:           make(chan struct{}, definition.parallelism),
+		}
+	}
 	return &Collector{
 		svc:       svc,
 		cfg:       cfg,
 		log:       lg,
-		kiwi:      NewKiwiVMClient(lg),
-		vps:       NewVPSClient(lg),
+		providers: providers,
 		now:       time.Now,
 		state:     make(map[hostKey]*providerState),
 		tokenGate: make(chan struct{}, 1),
-		slots:     [2]chan struct{}{make(chan struct{}, 2), make(chan struct{}, 2)},
 	}
 }
 
@@ -489,7 +476,9 @@ func (c *Collector) trigger(key hostKey, source triggerSource) {
 }
 
 func (c *Collector) startHostChain(chainCtx context.Context, key hostKey, source triggerSource, manual *manualCollection) error {
-
+	if !c.svc.SupportsProvider(key.provider) {
+		return ErrUnknownProvider
+	}
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
@@ -562,7 +551,8 @@ func (c *Collector) finishChain(key hostKey) {
 }
 
 func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualCollection) (Result, error) {
-	slots := c.slots[providerIndex(key.provider)]
+	adapter := c.providers[key.provider]
+	slots := adapter.slots
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
@@ -590,34 +580,26 @@ func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualColl
 	}
 
 	var sample TrafficSample
-	if key.provider == ProviderKiwiVM {
-		var apiKey string
-		apiKey, err = c.svc.loadCredential(ctx, key, binding.Revision)
+	var credential string
+	if adapter.refresh == nil {
+		credential, err = c.svc.loadCredential(ctx, key, binding.Revision)
 		if err != nil {
 			return Result{}, discardOnIneligible(err)
 		}
+	} else {
+		credential, err = c.accountAccess(ctx, requestCtx, key, revision, accountRevision, adapter.refresh)
+	}
+	if err == nil {
 		if err := c.checkEligible(ctx, key, revision); err != nil {
 			return Result{}, err
 		}
 		if err := chainContextError(ctx, requestCtx); err != nil {
 			return Result{}, err
 		}
-		sample, err = c.kiwi.FetchRemaining(ctx, binding.InstanceID, apiKey)
-	} else {
-		var accessToken string
-		accessToken, err = c.vpsAccess(ctx, requestCtx, key, revision, accountRevision)
-		if err == nil {
-			if err := c.checkEligible(ctx, key, revision); err != nil {
-				return Result{}, err
-			}
-			if err := chainContextError(ctx, requestCtx); err != nil {
-				return Result{}, err
-			}
-			sample, err = c.vps.FetchRemaining(ctx, binding.InstanceID, accessToken)
-			var upstream *UpstreamError
-			if errors.As(err, &upstream) && upstream.Category == UpstreamAccessTokenRejected {
-				c.clearToken(accountRevision, accessToken)
-			}
+		sample, err = adapter.fetcher.FetchRemaining(ctx, binding.InstanceID, credential)
+		var upstream *UpstreamError
+		if adapter.refresh != nil && errors.As(err, &upstream) && upstream.Category == UpstreamAccessTokenRejected {
+			c.clearToken(accountRevision, credential)
 		}
 	}
 	if ctxErr := chainContextError(ctx, requestCtx); ctxErr != nil {
@@ -642,8 +624,8 @@ func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualColl
 
 var errRotationUnsaved = errors.New("V.PS 续期结果未保存")
 
-// vpsAccess 串行化账号的令牌读取、续期和落库；实例资源查询在账号锁外进行。
-func (c *Collector) vpsAccess(ctx, requestCtx context.Context, key hostKey, revision collectionRevision, accountRevision string) (string, error) {
+// accountAccess 串行化旧版共享账号的令牌读取、续期和落库；实例资源查询在锁外进行。
+func (c *Collector) accountAccess(ctx, requestCtx context.Context, key hostKey, revision collectionRevision, accountRevision string, refresh refreshTokenFunc) (string, error) {
 	select {
 	case c.tokenGate <- struct{}{}:
 		defer func() { <-c.tokenGate }()
@@ -669,13 +651,13 @@ func (c *Collector) vpsAccess(ctx, requestCtx context.Context, key hostKey, revi
 	if err := chainContextError(ctx, requestCtx); err != nil {
 		return "", err
 	}
-	pair, err := c.vps.RefreshToken(ctx, refreshToken)
+	pair, err := refresh(ctx, refreshToken)
 	if err != nil {
 		return "", err
 	}
-	updated, err := c.updateRotatedToken(ctx, accountRevision, pair.Refresh)
+	updated, err := c.updateRotatedToken(ctx, key.provider, accountRevision, pair.Refresh)
 	if err != nil {
-		c.log.Warn("服务器流量续期结果未能入库", "provider", ProviderVPS, "err", err)
+		c.log.Warn("服务器流量续期结果未能入库", "provider", key.provider, "err", err)
 		return "", errRotationUnsaved
 	}
 	if !updated {
@@ -686,10 +668,10 @@ func (c *Collector) vpsAccess(ctx, requestCtx context.Context, key hostKey, revi
 	return pair.Token, nil
 }
 
-func (c *Collector) updateRotatedToken(ctx context.Context, revision, refresh string) (bool, error) {
+func (c *Collector) updateRotatedToken(ctx context.Context, provider Provider, revision, refresh string) (bool, error) {
 	commitCtx, cancel := rotationCommitContext(ctx)
 	defer cancel()
-	return c.svc.UpdateCredentialByRevision(commitCtx, ProviderVPS, revision, refresh)
+	return c.svc.UpdateCredentialByRevision(commitCtx, provider, revision, refresh)
 }
 
 func (c *Collector) cachedToken(revision string) (string, bool) {
@@ -786,7 +768,7 @@ func (c *Collector) checkEligible(ctx context.Context, key hostKey, revision col
 }
 
 func (c *Collector) resolveBinding(ctx context.Context, key hostKey) (ProviderBinding, string, error) {
-	if providerIndex(key.provider) < 0 {
+	if !c.svc.SupportsProvider(key.provider) {
 		return ProviderBinding{}, "", ErrUnknownProvider
 	}
 	if !c.isRunning() {

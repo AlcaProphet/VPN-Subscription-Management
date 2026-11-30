@@ -31,11 +31,13 @@ const (
 	stageVPSResources      = "resources"
 )
 
-// TrafficSample 是一次上游读取得到的余量和固定单位。
+// TrafficSample 是一次上游读取得到的流量样本；不支持的已用量和总量为 nil。
 // 采集时间、平台标识和错误状态由后续采集层组装，本层不持久化。
 type TrafficSample struct {
 	Remaining float64
 	Unit      string
+	Used      *float64
+	Total     *float64
 }
 
 // UpstreamErrorCategory 是上游失败的安全分类；对外文案固定，不包含上游原始正文。

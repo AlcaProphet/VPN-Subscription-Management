@@ -18,7 +18,7 @@ func TestCollectorCancelWhilePublicationWaitsForResultLock(t *testing.T) {
 	h.setConfigured(t, true)
 	h.saveBinding(t, ProviderKiwiVM, true, "1001", "synthetic-kiwivm-key")
 	h.setTotal(t, true)
-	h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 		return TrafficSample{Remaining: 3, Unit: UnitGiB}, nil
 	}}
 	h.start(t)
@@ -108,7 +108,7 @@ func TestCollectorResultSuccessFailureRecovery(t *testing.T) {
 
 	var kiwiCalls atomic.Int32
 	var vpsFail atomic.Bool
-	h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 		switch kiwiCalls.Add(1) {
 		case 1:
 			return TrafficSample{Remaining: 10, Unit: UnitGiB}, nil
@@ -118,7 +118,7 @@ func TestCollectorResultSuccessFailureRecovery(t *testing.T) {
 			return TrafficSample{Remaining: 20, Unit: UnitGiB}, nil
 		}
 	}}
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			return TokenPair{
 				Token:   syntheticJWTValue(t, map[string]any{"exp": h.clock.Now().Add(time.Hour).Unix()}),
@@ -131,7 +131,7 @@ func TestCollectorResultSuccessFailureRecovery(t *testing.T) {
 			}
 			return TrafficSample{Remaining: 7, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -172,7 +172,7 @@ func TestCollectorToggleRetainsResult(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
-	h.c.kiwi = &fakeKiwiVM{fetch: func(ctx context.Context, _ string, _ string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(ctx context.Context, _ string, _ string) (TrafficSample, error) {
 		n := calls.Add(1)
 		started <- struct{}{}
 		if n == 2 {
@@ -244,7 +244,7 @@ func TestCollectorUpstreamErrorMessages(t *testing.T) {
 			h.setConfigured(t, true)
 			h.saveBinding(t, ProviderKiwiVM, true, "1001", "synthetic-kiwivm-key")
 			h.setTotal(t, true)
-			h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+			h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 				return TrafficSample{}, &UpstreamError{Category: tc.category}
 			}}
 
@@ -269,7 +269,7 @@ func TestCollectorAdvancedModeDuringFetch(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
-	h.c.kiwi = &fakeKiwiVM{fetch: func(ctx context.Context, _ string, _ string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(ctx context.Context, _ string, _ string) (TrafficSample, error) {
 		n := calls.Add(1)
 		if n == 1 {
 			started <- struct{}{}
@@ -321,7 +321,7 @@ func TestCollectorTotalOffWhileBothInFlight(t *testing.T) {
 	vpsStarted := make(chan struct{}, 1)
 	vpsRelease := make(chan struct{})
 	var vpsResourceCalls atomic.Int32
-	h.c.kiwi = &fakeKiwiVM{fetch: func(ctx context.Context, _ string, _ string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(ctx context.Context, _ string, _ string) (TrafficSample, error) {
 		kiwiStarted <- struct{}{}
 		select {
 		case <-kiwiRelease:
@@ -330,7 +330,7 @@ func TestCollectorTotalOffWhileBothInFlight(t *testing.T) {
 		}
 		return TrafficSample{Remaining: 1, Unit: UnitGiB}, nil
 	}}
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(ctx context.Context, _ string) (TokenPair, error) {
 			vpsStarted <- struct{}{}
 			select {
@@ -347,7 +347,7 @@ func TestCollectorTotalOffWhileBothInFlight(t *testing.T) {
 			vpsResourceCalls.Add(1)
 			return TrafficSample{Remaining: 2, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -392,7 +392,7 @@ func TestCollectorTotalToggleRetainsResult(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
-	h.c.kiwi = &fakeKiwiVM{fetch: func(ctx context.Context, _ string, _ string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(ctx context.Context, _ string, _ string) (TrafficSample, error) {
 		n := calls.Add(1)
 		started <- struct{}{}
 		if n == 2 {

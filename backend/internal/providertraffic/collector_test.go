@@ -74,17 +74,17 @@ func newCollectorHarness(t *testing.T) *collectorHarness {
 		}
 	}
 	h := &collectorHarness{st: st, cfg: cfg, svc: svc, c: c, log: lg, logBuf: buf, clock: clock, cycles: cycles}
-	h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 		return TrafficSample{}, errors.New("未设置 KiwiVM 测试响应")
 	}}
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			return TokenPair{}, errors.New("未设置 V.P.S 续期测试响应")
 		},
 		fetch: func(context.Context, string, string) (TrafficSample, error) {
 			return TrafficSample{}, errors.New("未设置 V.P.S 资源测试响应")
 		},
-	}
+	})
 	return h
 }
 
@@ -375,6 +375,13 @@ type fakeVPS struct {
 	fetch   func(ctx context.Context, instanceID, accessToken string) (TrafficSample, error)
 }
 
+func setTestVPSFetcher(c *Collector, fetcher *fakeVPS) {
+	c.providers[ProviderVPS].upstreamAdapter = upstreamAdapter{
+		fetcher: fetcher,
+		refresh: fetcher.RefreshToken,
+	}
+}
+
 func (f *fakeVPS) RefreshToken(ctx context.Context, refreshToken string) (TokenPair, error) {
 	return f.refresh(ctx, refreshToken)
 }
@@ -393,11 +400,11 @@ func TestCollectorStartupAndFixedCycle(t *testing.T) {
 	var kiwiCalls, vpsRefreshCalls, vpsResourceCalls atomic.Int32
 	var tokenMu sync.Mutex
 	var usedTokens []string
-	h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 		kiwiCalls.Add(1)
 		return TrafficSample{Remaining: 5.5, Unit: UnitGiB}, nil
 	}}
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			vpsRefreshCalls.Add(1)
 			token := syntheticJWTValue(t, map[string]any{"exp": h.clock.Now().Add(time.Hour).Unix()})
@@ -410,7 +417,7 @@ func TestCollectorStartupAndFixedCycle(t *testing.T) {
 			tokenMu.Unlock()
 			return TrafficSample{Remaining: 7.25, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -467,11 +474,11 @@ func TestCollectorDefaultOffNoOutbound(t *testing.T) {
 	h.setConfigured(t, true)
 
 	var kiwiCalls, vpsRefreshCalls, vpsResourceCalls atomic.Int32
-	h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 		kiwiCalls.Add(1)
 		return TrafficSample{Remaining: 1, Unit: UnitGiB}, nil
 	}}
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			vpsRefreshCalls.Add(1)
 			return TokenPair{Token: "synthetic", Refresh: "synthetic"}, nil
@@ -480,7 +487,7 @@ func TestCollectorDefaultOffNoOutbound(t *testing.T) {
 			vpsResourceCalls.Add(1)
 			return TrafficSample{Remaining: 1, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -511,7 +518,7 @@ func TestCollectorDefaultOffNoOutbound(t *testing.T) {
 func TestCollectorGates(t *testing.T) {
 	configureCountingKiwi := func(t *testing.T, h *collectorHarness, counter *atomic.Int32) {
 		t.Helper()
-		h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+		h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 			counter.Add(1)
 			return TrafficSample{Remaining: 9, Unit: UnitGiB}, nil
 		}}
@@ -633,11 +640,11 @@ func TestCollectorResultsOrderAndReadOnly(t *testing.T) {
 	h.setTotal(t, true)
 
 	var kiwiCalls, vpsRefreshCalls, vpsResourceCalls atomic.Int32
-	h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 		kiwiCalls.Add(1)
 		return TrafficSample{Remaining: 0, Unit: UnitGiB}, nil
 	}}
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			vpsRefreshCalls.Add(1)
 			return TokenPair{
@@ -649,7 +656,7 @@ func TestCollectorResultsOrderAndReadOnly(t *testing.T) {
 			vpsResourceCalls.Add(1)
 			return TrafficSample{Remaining: 2, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -730,17 +737,17 @@ func TestCollectorNoCredentialInLogs(t *testing.T) {
 	accessToken := syntheticJWTValue(t, map[string]any{"exp": h.clock.Now().Add(time.Hour).Unix()})
 	const rotatedRefresh = "synthetic-rotated-refresh-secret"
 
-	h.c.kiwi = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(context.Context, string, string) (TrafficSample, error) {
 		return TrafficSample{Remaining: 4, Unit: UnitGiB}, nil
 	}}
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			return TokenPair{Token: accessToken, Refresh: rotatedRefresh}, nil
 		},
 		fetch: func(context.Context, string, string) (TrafficSample, error) {
 			return TrafficSample{Remaining: 6, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)

@@ -162,6 +162,9 @@ func TestVPSFetchRemainingRequestShape(t *testing.T) {
 		t.Fatalf("V.P.S 资源查询失败: %v", err)
 	}
 	requireSample(t, sample, 12.5, UnitGB)
+	if sample.Used != nil || sample.Total != nil {
+		t.Fatalf("V.PS 样本目前只含余量: %+v", sample)
+	}
 	assertRequestLine(t, captured, http.MethodGet, "https", "vps.hosting", "/api/service/1001/resources")
 	assertNoQueryOrSecret(t, captured, syntheticVPSAccessToken)
 	if len(captured.Body) != 0 {

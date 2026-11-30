@@ -100,9 +100,8 @@ func (c *KiwiVMClient) FetchRemaining(ctx context.Context, instanceID, apiKey st
 	if !ok || used < 0 {
 		return TrafficSample{}, newUpstreamError(c.log, ProviderKiwiVM, stageKiwiVMServiceInfo, UpstreamInvalidData, resp.StatusCode)
 	}
-	remaining := plan - used
-	if remaining < 0 {
-		remaining = 0
-	}
-	return TrafficSample{Remaining: remaining / bytesPerGiB, Unit: UnitGiB}, nil
+	remaining := max(plan-used, 0) / bytesPerGiB
+	used /= bytesPerGiB
+	plan /= bytesPerGiB
+	return TrafficSample{Remaining: remaining, Unit: UnitGiB, Used: &used, Total: &plan}, nil
 }

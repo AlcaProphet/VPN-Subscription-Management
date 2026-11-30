@@ -44,36 +44,48 @@ func TestKiwiVMFetchRemainingValues(t *testing.T) {
 		name     string
 		response string
 		want     float64
+		used     float64
+		total    float64
 	}{
 		{
 			name:     "正常余量",
 			response: `{"error":0,"plan_monthly_data":107374182400,"data_counter":21474836480,"monthly_data_multiplier":1}`,
 			want:     80,
+			used:     20,
+			total:    100,
 		},
 		{
 			name:     "剩余合法零",
 			response: `{"error":0,"plan_monthly_data":1073741824,"data_counter":1073741824,"monthly_data_multiplier":1}`,
 			want:     0,
+			used:     1,
+			total:    1,
 		},
 		{
 			name:     "已用量合法零",
 			response: `{"error":0,"plan_monthly_data":1073741824,"data_counter":0,"monthly_data_multiplier":1}`,
 			want:     1,
+			total:    1,
 		},
 		{
 			name:     "已用量超过套餐时钳制为零",
 			response: `{"error":0,"plan_monthly_data":1073741824,"data_counter":2147483648,"monthly_data_multiplier":1}`,
 			want:     0,
+			used:     2,
+			total:    1,
 		},
 		{
 			name:     "字符串数值",
 			response: `{"error":"0","plan_monthly_data":"2147483648","data_counter":"1073741824","monthly_data_multiplier":"1"}`,
 			want:     1,
+			used:     1,
+			total:    2,
 		},
 		{
 			name:     "等值指数形式",
 			response: `{"error":"-0e1000","plan_monthly_data":1073741824,"data_counter":0,"monthly_data_multiplier":"100.0e-2"}`,
 			want:     1,
+			total:    1,
 		},
 	}
 	for _, tc := range cases {
@@ -85,6 +97,9 @@ func TestKiwiVMFetchRemainingValues(t *testing.T) {
 				t.Fatalf("KiwiVM 请求失败: %v", err)
 			}
 			requireSample(t, sample, tc.want, UnitGiB)
+			if sample.Used == nil || *sample.Used != tc.used || sample.Total == nil || *sample.Total != tc.total {
+				t.Fatalf("期望已用 %v GiB、总量 %v GiB，实际 %+v", tc.used, tc.total, sample)
+			}
 		})
 	}
 }

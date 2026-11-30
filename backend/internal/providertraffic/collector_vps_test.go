@@ -26,7 +26,7 @@ func TestCollectorVPSTokenExpiresDuringEligibilityRead(t *testing.T) {
 	h.c.cacheToken(settings.VPSRevision, oldAccess)
 
 	var refreshes, queries atomic.Int32
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(_ context.Context, refresh string) (TokenPair, error) {
 			refreshes.Add(1)
 			if refresh != "synthetic-original-refresh" {
@@ -45,7 +45,7 @@ func TestCollectorVPSTokenExpiresDuringEligibilityRead(t *testing.T) {
 			}
 			return TrafficSample{Remaining: 8, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -92,7 +92,7 @@ func TestCollectorVPSTokenCacheReuseExpiryAndRebind(t *testing.T) {
 	var refreshCalls, resourceCalls atomic.Int32
 	var mu sync.Mutex
 	var usedTokens []string
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			n := refreshCalls.Add(1)
 			token := syntheticJWTValue(t, map[string]any{
@@ -108,7 +108,7 @@ func TestCollectorVPSTokenCacheReuseExpiryAndRebind(t *testing.T) {
 			mu.Unlock()
 			return TrafficSample{Remaining: 3.5, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -157,7 +157,7 @@ func TestCollectorVPSTokenWithoutExpiryOnlyThisRound(t *testing.T) {
 	h.setTotal(t, true)
 
 	var refreshCalls, resourceCalls atomic.Int32
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			n := refreshCalls.Add(1)
 			token := syntheticJWTValue(t, map[string]any{"sub": "synthetic-without-exp"})
@@ -167,7 +167,7 @@ func TestCollectorVPSTokenWithoutExpiryOnlyThisRound(t *testing.T) {
 			resourceCalls.Add(1)
 			return TrafficSample{Remaining: 4, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -189,7 +189,7 @@ func TestCollectorVPSAccessTokenRejectedClearsCache(t *testing.T) {
 	h.setTotal(t, true)
 
 	var refreshCalls, resourceCalls atomic.Int32
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			n := refreshCalls.Add(1)
 			token := syntheticJWTValue(t, map[string]any{
@@ -208,7 +208,7 @@ func TestCollectorVPSAccessTokenRejectedClearsCache(t *testing.T) {
 				return TrafficSample{Remaining: 6, Unit: UnitGB}, nil
 			}
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -247,7 +247,7 @@ func TestCollectorVPSCommitBeforeResource(t *testing.T) {
 	var mu sync.Mutex
 	var refreshInput, usedAccessToken, storedCredential, storedRevision, storedInstance string
 	var storedErr error
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(_ context.Context, refreshToken string) (TokenPair, error) {
 			mu.Lock()
 			refreshInput = refreshToken
@@ -265,7 +265,7 @@ func TestCollectorVPSCommitBeforeResource(t *testing.T) {
 			mu.Unlock()
 			return TrafficSample{Remaining: 8, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -307,7 +307,7 @@ func TestCollectorVPSCommitFailureNoResource(t *testing.T) {
 	}
 
 	var refreshCalls, resourceCalls atomic.Int32
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			n := refreshCalls.Add(1)
 			return TokenPair{
@@ -319,7 +319,7 @@ func TestCollectorVPSCommitFailureNoResource(t *testing.T) {
 			resourceCalls.Add(1)
 			return TrafficSample{Remaining: 9, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -363,7 +363,7 @@ func TestCollectorVPSZeroRowsDiscardsRotatedToken(t *testing.T) {
 
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(ctx context.Context, _ string) (TokenPair, error) {
 			started <- struct{}{}
 			select {
@@ -380,7 +380,7 @@ func TestCollectorVPSZeroRowsDiscardsRotatedToken(t *testing.T) {
 			t.Errorf("旧修订不得发起资源请求")
 			return TrafficSample{}, errors.New("旧修订不得发起资源请求")
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -427,7 +427,7 @@ func TestCollectorVPSCommitSurvivesCancellation(t *testing.T) {
 	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
 	defer releaseFn()
 
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			started <- struct{}{}
 			<-release // 故意忽略 ctx：模拟已收到并解析完成的新 Token 对
@@ -440,7 +440,7 @@ func TestCollectorVPSCommitSurvivesCancellation(t *testing.T) {
 			t.Errorf("请求取消后不得查询资源")
 			return TrafficSample{}, errors.New("请求取消后不得查询资源")
 		},
-	}
+	})
 
 	callerCtx, cancel := context.WithCancel(context.Background())
 	out := h.startManual(t, callerCtx, ProviderVPS)
@@ -475,7 +475,7 @@ func TestCollectorVPSTotalOffAfterRotationCommit(t *testing.T) {
 
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(ctx context.Context, _ string) (TokenPair, error) {
 			started <- struct{}{}
 			select {
@@ -492,7 +492,7 @@ func TestCollectorVPSTotalOffAfterRotationCommit(t *testing.T) {
 			t.Errorf("关闭功能后不得查询资源")
 			return TrafficSample{}, errors.New("关闭功能后不得查询资源")
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -525,7 +525,7 @@ func TestCollectorVPSRefreshRejectedNoResource(t *testing.T) {
 	h.setTotal(t, true)
 
 	var resourceCalls atomic.Int32
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(context.Context, string) (TokenPair, error) {
 			return TokenPair{}, &UpstreamError{Category: UpstreamCredentialRejected}
 		},
@@ -533,7 +533,7 @@ func TestCollectorVPSRefreshRejectedNoResource(t *testing.T) {
 			resourceCalls.Add(1)
 			return TrafficSample{Remaining: 1, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -565,7 +565,7 @@ func TestCollectorManualDiscardedOnRebind(t *testing.T) {
 	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
 	defer releaseFn()
 
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(ctx context.Context, _ string) (TokenPair, error) {
 			started <- struct{}{}
 			select {
@@ -582,7 +582,7 @@ func TestCollectorManualDiscardedOnRebind(t *testing.T) {
 			t.Errorf("手动采集改绑后不得查询资源")
 			return TrafficSample{}, errors.New("手动采集改绑后不得查询资源")
 		},
-	}
+	})
 
 	out := h.startManual(t, context.Background(), ProviderVPS)
 	select {
@@ -621,7 +621,7 @@ func TestCollectorVPSAdvancedModeAfterRotationCommit(t *testing.T) {
 
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(ctx context.Context, _ string) (TokenPair, error) {
 			started <- struct{}{}
 			select {
@@ -638,7 +638,7 @@ func TestCollectorVPSAdvancedModeAfterRotationCommit(t *testing.T) {
 			t.Errorf("切换高级模式后不得查询资源")
 			return TrafficSample{}, errors.New("切换高级模式后不得查询资源")
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)
@@ -673,7 +673,7 @@ func TestCollectorVPSRebindClearsCachedState(t *testing.T) {
 	var refreshCalls, resourceCalls atomic.Int32
 	var mu sync.Mutex
 	var refreshInputs []string
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(_ context.Context, refreshToken string) (TokenPair, error) {
 			n := refreshCalls.Add(1)
 			mu.Lock()
@@ -691,7 +691,7 @@ func TestCollectorVPSRebindClearsCachedState(t *testing.T) {
 			resourceCalls.Add(1)
 			return TrafficSample{Remaining: 4, Unit: UnitGB}, nil
 		},
-	}
+	})
 
 	h.start(t)
 	h.waitCycle(t)

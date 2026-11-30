@@ -1,6 +1,6 @@
 # Design8.md — 云服务商流量用量
 
-> **状态**　2026-11-30，首期范围、设计方案和构建前研究已汇总，处于设计阶段。承接已归档的 [Design7](docs/reports/Design/Design7.md) 和 [Build42](docs/reports/Build/Build42.md)，工程约束见 [AGENTS.md](AGENTS.md)。
+> **状态**　2026-11-30，首期方案已进入分步构建，进度见 [Build43](Build43.md)。承接已归档的 [Design7](docs/reports/Design/Design7.md) 和 [Build42](docs/reports/Build/Build42.md)，工程约束见 [AGENTS.md](AGENTS.md)。
 
 ## 一、现有功能
 
@@ -79,7 +79,7 @@ Setup 完成且站点处于基础模式时，已启用的登录成员可按展�
 | 服务商地址、请求方法、响应字段及计费单位目前定义在客户端。 | 平台协议约定集中在各自适配器。管理员配置主机、账号和凭据。现有 HTTPS、拒绝重定向、请求时限及响应限读继续由后端控制。 | 平台元数据只投影表单和展示所需字段，页面无需接收上游 URL、请求规则、密文或原始响应。 |
 | 采集周期由固定 ticker 决定。前端读结果轮询间隔与手动采集等待时限各自承担不同职责。 | 新增站点级整分钟周期。后端统一提供有效值和校验范围，页面从设置响应读取。过期判断使用同一个有效周期。前端读取本地结果的轮询继续独立。 | 沿用 Web UI 写入 SQLite 的配置方式。旧站点缺省值从 Go 的默认策略读取，避免在迁移和页面重复定义默认值。 |
 
-以项目规则能力元数据为参考，管理端设置响应可增量返回有序的 `catalog`、`accounts` 和有效采集配置。目录使用主机凭据或账号凭据两种已知形态。首页按后端已排好序的结果读取平台标签，既有平台 ID 和列表结构继续可读。新增一个相同凭据形态的测试平台，应能复用校验、调度和页面控件。[现有规则元数据入口](backend/internal/server/rulespec.go#L10) · [当前采集分流](backend/internal/providertraffic/collector.go#L564) · [前端平台列表](frontend/src/api/providerTraffic.ts#L69)
+以项目规则能力元数据为参考，管理端设置响应可增量返回有序的 `catalog`、`accounts` 和有效采集配置。目录使用主机凭据或账号凭据两种已知形态。首页按后端已排好序的结果读取平台标签，既有平台 ID 和列表结构继续可读。新增一个相同凭据形态的测试平台，应能复用校验、调度和页面控件。[现有规则元数据入口](backend/internal/server/rulespec.go#L10) · [内置平台目录](backend/internal/providertraffic/catalog.go) · [前端平台列表](frontend/src/api/providerTraffic.ts#L69)
 
 流量模块继续作为单容器中的独立服务装配。采集器复用现有启动与退出流程，以及基础模式、Setup 和应急态门禁。管理端表单沿用现有未保存提示，账号、主机和周期保留各自的编辑状态。成员首页沿用独立读取的卡片。[服务装配](backend/internal/server/server.go#L251) · [采集生命周期](backend/internal/server/server.go#L619) · [设置页未保存提示](frontend/src/views/admin/SettingsView.vue#L70)
 
@@ -119,7 +119,7 @@ Setup 完成且站点处于基础模式时，已启用的登录成员可按展�
 
 ### 7.1 现有耦合与改造落点
 
-| 现有实现 | 正式版处理 |
+| v4.1.7 实现 | 正式版处理 |
 | --- | --- |
 | `providerIndex` 同时承担平台校验和数组索引。采集器固定两个配额槽，服务和 handler 各自枚举平台。 | 由模块构造阶段提供同一份有序平台定义。平台 ID 用于目录查找、客户端分派和配额槽键。服务端校验和只读元数据从同一目录取得。 |
 | `SaveVPSAccount` 用单行设置保存凭据，并通过 `WHERE provider = 'vps'` 更新所有 V.PS 主机修订。 | 账号 CRUD 使用账号 ID 和编辑修订。换证只更新该账号及引用它的主机。轮换按账号 ID 和凭据修订条件更新。搬瓦工继续使用主机级凭据。 |
@@ -127,7 +127,7 @@ Setup 完成且站点处于基础模式时，已启用的登录成员可按展�
 | `providerState.result` 同时充当最近状态和查询数据源，内存写入后再等待事务提交，失败时恢复原值。 | 最近成功值和最近尝试状态统一从 SQLite 读取。采集器的内存状态只承担排队、在途、重排和令牌缓存。结果提交成功后再向手动采集调用方返回。 |
 | 旧写逻辑根据平台名定位历史主机或 V.PS 共享凭据。 | 原写路径直接返回统一刷新提示。按平台取旧主机及读取旧账号的逻辑只存在于兼容读取投影。新版主机、账号、周期接口各按对应 ID 或站点设置处理。 |
 
-建议模块内维持三层职责。接入层解析站内请求，业务层处理绑定、采集和结果语义，存储层封装 SQL 并复用同一写事务。目录仅描述平台名称、认证形态、实例标识校验和指标能力并关联对应客户端。客户端保留各自上游的 HTTPS 方法、路径及解析。新增采用现有认证形态的平台时，可在同一模块补平台定义和客户端。[现有固定索引](backend/internal/providertraffic/collector.go#L76) · [现有全量读取](backend/internal/providertraffic/collector.go#L788) · [现有全平台换证](backend/internal/providertraffic/service.go#L337)
+模块内维持三层职责。接入层解析站内请求，业务层处理绑定、采集和结果语义，存储层封装 SQL 并复用同一写事务。内置目录由存储服务构造，采集器按平台 ID 装配客户端和独立并发槽位，管理路由用同一目录验证平台 ID。主机列表和旧平台设置按目录顺序输出，同平台主机按创建顺序排列。客户端继续负责各自的 HTTPS 方法、路径和解析。管理 API 在 Step 4 投影目录，前端在 Step 5 接入。[内置平台目录](backend/internal/providertraffic/catalog.go) · [采集器](backend/internal/providertraffic/collector.go) · [平台路由](backend/internal/server/provider_traffic.go)
 
 ### 7.2 建议表结构
 

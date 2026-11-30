@@ -2,18 +2,100 @@ package providertraffic
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
+func TestCollectorLimitsEachPlatformIndependently(t *testing.T) {
+	h := newCollectorHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	release := make(chan struct{})
+	newFetch := func(unit string) (remainingFetcher, <-chan struct{}) {
+		started := make(chan struct{}, 3)
+		var active atomic.Int32
+		return &fakeKiwiVM{fetch: func(ctx context.Context, _, _ string) (TrafficSample, error) {
+			if active.Add(1) > 2 {
+				t.Error("同平台同时发起了超过两条上游查询")
+			}
+			defer active.Add(-1)
+			started <- struct{}{}
+			select {
+			case <-release:
+				return TrafficSample{Remaining: 1, Unit: unit}, nil
+			case <-ctx.Done():
+				return TrafficSample{}, ctx.Err()
+			}
+		}}, started
+	}
+	kiwi, kiwiStarted := newFetch(UnitGiB)
+	vps, vpsStarted := newFetch(UnitGB)
+	h.c.providers[ProviderKiwiVM].fetcher = kiwi
+	access := syntheticJWTValue(t, map[string]any{"exp": h.clock.Now().Add(time.Hour).Unix()})
+	setTestVPSFetcher(h.c, &fakeVPS{
+		refresh: func(context.Context, string) (TokenPair, error) {
+			return TokenPair{Token: access, Refresh: "synthetic-rotated"}, nil
+		},
+		fetch: vps.FetchRemaining,
+	})
+	if _, err := h.c.SaveVPSAccount(ctx, "", "synthetic-refresh"); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []Provider{ProviderKiwiVM, ProviderVPS} {
+		if cap(h.c.providers[provider].slots) != 2 {
+			t.Fatalf("%s 应有两个采集槽位", provider)
+		}
+		credential := CredentialInput{Omitted: true}
+		if provider == ProviderKiwiVM {
+			credential = CredentialInput{Value: "synthetic-key"}
+		}
+		for i := 1; i <= 3; i++ {
+			instance := strconv.Itoa(1000 + i)
+			if _, err := h.c.SaveHost(ctx, SaveHostInput{
+				Provider: provider, Name: instance, InstanceID: instance, Enabled: true, Credential: credential,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h.setTotal(t, true)
+	if err := h.c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer h.c.Stop()
+	for _, started := range []<-chan struct{}{kiwiStarted, vpsStarted} {
+		for i := 0; i < 2; i++ {
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("两个平台未能各自同时启动两条查询")
+			}
+		}
+	}
+	close(release)
+	waitForCondition(t, 5*time.Second, func() bool {
+		results, err := h.c.Results(ctx)
+		if err != nil || len(results) != 6 {
+			return false
+		}
+		for _, result := range results {
+			if result.Status != ResultOK {
+				return false
+			}
+		}
+		return true
+	}, "两家六台主机完成采集")
+}
+
 func TestCollectorMultipleHostsAndHalfRemaining(t *testing.T) {
 	h := newCollectorHarness(t)
 	h.setConfigured(t, true)
 	ctx := context.Background()
 	var kiwiQueries, tokenRefreshes, vpsQueries atomic.Int32
-	h.c.kiwi = &fakeKiwiVM{fetch: func(_ context.Context, instance, _ string) (TrafficSample, error) {
+	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(_ context.Context, instance, _ string) (TrafficSample, error) {
 		kiwiQueries.Add(1)
 		if instance == "1002" {
 			return TrafficSample{}, &UpstreamError{Category: UpstreamUnavailable}
@@ -21,7 +103,7 @@ func TestCollectorMultipleHostsAndHalfRemaining(t *testing.T) {
 		return TrafficSample{Remaining: 101.5, Unit: UnitGiB}, nil
 	}}
 	access := syntheticJWTValue(t, map[string]any{"exp": h.clock.Now().Add(time.Hour).Unix()})
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(_ context.Context, credential string) (TokenPair, error) {
 			tokenRefreshes.Add(1)
 			if credential != "synthetic-refresh" {
@@ -46,7 +128,7 @@ func TestCollectorMultipleHostsAndHalfRemaining(t *testing.T) {
 			}
 			return TrafficSample{Remaining: remaining, Unit: UnitGB}, nil
 		},
-	}
+	})
 	_, err := h.c.SaveVPSAccount(ctx, "", "synthetic-refresh")
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +209,7 @@ func TestCollectorManualHostEditDiscardsQueuedAndInFlightResults(t *testing.T) {
 			queryStarted := make(chan struct{})
 			releaseQuery := make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(releaseQuery) })
-			h.c.kiwi = &fakeKiwiVM{fetch: func(ctx context.Context, _, _ string) (TrafficSample, error) {
+			h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(ctx context.Context, _, _ string) (TrafficSample, error) {
 				switch calls.Add(1) {
 				case 1:
 					return TrafficSample{Remaining: 100, Unit: UnitGiB}, nil
@@ -150,7 +232,7 @@ func TestCollectorManualHostEditDiscardsQueuedAndInFlightResults(t *testing.T) {
 			previous := h.manualOK(t, ProviderKiwiVM)
 			h.clock.Advance(time.Minute)
 
-			slots := h.c.slots[providerIndex(ProviderKiwiVM)]
+			slots := h.c.providers[ProviderKiwiVM].slots
 			releaseSlots := sync.OnceFunc(func() {
 				for range cap(slots) {
 					<-slots
@@ -240,7 +322,7 @@ func TestCollectorVPSReusesRotationAfterInitiatingHostDisabled(t *testing.T) {
 	releaseRotation := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(releaseRotation) })
 	var refreshes, queries atomic.Int32
-	h.c.vps = &fakeVPS{
+	setTestVPSFetcher(h.c, &fakeVPS{
 		refresh: func(ctx context.Context, _ string) (TokenPair, error) {
 			if refreshes.Add(1) == 1 {
 				close(rotationStarted)
@@ -263,7 +345,7 @@ func TestCollectorVPSReusesRotationAfterInitiatingHostDisabled(t *testing.T) {
 			}
 			return TrafficSample{Remaining: 100, Unit: UnitGB}, nil
 		},
-	}
+	})
 	h.start(t)
 	defer unblock()
 	h.waitCycle(t)
