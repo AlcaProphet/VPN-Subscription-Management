@@ -80,15 +80,8 @@ func TestProviderCatalogAdditionalHostAdapter(t *testing.T) {
 	_, err = c.SaveBinding(ctx, invalid)
 	mustErrIs(t, err, ErrCredentialRequired)
 
-	// 仅在临时测试库写入模拟平台时绕过 0003 的历史平台枚举约束。
-	if _, err := h.st.DB().ExecContext(ctx, "PRAGMA ignore_check_constraints = ON"); err != nil {
-		t.Fatal(err)
-	}
-	_, saveErr := c.SaveBinding(ctx, in)
-	// 即使保存失败也恢复约束。
-	_, resetErr := h.st.DB().ExecContext(context.Background(), "PRAGMA ignore_check_constraints = OFF")
-	if saveErr != nil || resetErr != nil {
-		t.Fatalf("写入测试主机或恢复约束失败: 保存 %v，恢复 %v", saveErr, resetErr)
+	if _, err := c.SaveBinding(ctx, in); err != nil {
+		t.Fatalf("写入测试平台主机失败: %v", err)
 	}
 	h.saveBinding(t, ProviderVPS, false, "2001", "synthetic-refresh-token")
 	h.saveBinding(t, ProviderKiwiVM, false, "1001", "synthetic-kiwivm-key")

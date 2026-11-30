@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"vpn-sub/internal/config"
 	"vpn-sub/internal/log"
@@ -287,7 +288,8 @@ func TestCreateBackupPreservesProviderTrafficBinding(t *testing.T) {
 	}
 	trafficSvc := providertraffic.NewService(st, cfg, lg)
 	const credential = "synthetic-backup-credential"
-	if _, err := trafficSvc.SetEnabled(ctx, true); err != nil {
+	const vpsCredential = "synthetic-backup-vps-credential"
+	if _, err := trafficSvc.SaveSiteSettings(ctx, true, true, 90); err != nil {
 		t.Fatalf("开启功能总开关失败: %v", err)
 	}
 	if _, err := trafficSvc.SaveBinding(ctx, providertraffic.SaveBindingInput{
@@ -303,13 +305,26 @@ func TestCreateBackupPreservesProviderTrafficBinding(t *testing.T) {
 		`SELECT credential_ciphertext, revision FROM provider_traffic_hosts WHERE id = 'kiwivm'`).Scan(&ciphertext, &revision); err != nil {
 		t.Fatalf("读取功能绑定失败: %v", err)
 	}
+	settings, err := trafficSvc.SaveBinding(ctx, providertraffic.SaveBindingInput{
+		Provider: providertraffic.ProviderVPS, Enabled: true, InstanceID: "2002",
+		Credential: providertraffic.CredentialInput{Value: vpsCredential},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vps := settings.Hosts[1]
+	sampledAt := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC)
+	if err := trafficSvc.SaveLatestSnapshot(ctx, vps.ID, vps.Revision, sampledAt,
+		&providertraffic.TrafficSample{Remaining: 0, Unit: providertraffic.UnitGB}, ""); err != nil {
+		t.Fatal(err)
+	}
 
 	var buf bytes.Buffer
 	if err := NewService(st, dataDir, lg).CreateBackup(ctx, &buf); err != nil {
 		t.Fatalf("创建备份失败: %v", err)
 	}
 	snapshot := snapshotFromBackup(t, buf.Bytes())
-	if bytes.Contains(snapshot, []byte(credential)) {
+	if bytes.Contains(snapshot, []byte(credential)) || bytes.Contains(snapshot, []byte(vpsCredential)) {
 		t.Fatal("整库快照不得包含功能凭据明文")
 	}
 	snapDir := t.TempDir()
@@ -348,5 +363,20 @@ func TestCreateBackupPreservesProviderTrafficBinding(t *testing.T) {
 	}
 	if string(plain) != credential {
 		t.Fatalf("快照密文解密结果不一致: %q", string(plain))
+	}
+	restored := providertraffic.NewService(snapSt, config.NewService(snapSt, lg), lg)
+	restoredSettings, err := restored.GetSettings(ctx)
+	if err != nil || !restoredSettings.HomeEnabled || restoredSettings.IntervalMinutes != 90 ||
+		len(restoredSettings.Hosts) != 2 || restoredSettings.Hosts[1] != vps {
+		t.Fatalf("备份恢复后的正式版设置或 V.PS 账号关系异常: %v", err)
+	}
+	_, _, restoredCredential, err := restored.LoadCredential(ctx, providertraffic.ProviderVPS)
+	if err != nil || restoredCredential != vpsCredential {
+		t.Fatalf("恢复后应能解密 V.PS 账号凭据: %v", err)
+	}
+	restoredSample, err := restored.LatestSnapshot(ctx, vps.ID)
+	if err != nil || restoredSample == nil || restoredSample.Sample == nil || restoredSample.Sample.Remaining != 0 ||
+		restoredSample.Sample.Unit != providertraffic.UnitGB || !restoredSample.SampledAt.Equal(sampledAt) {
+		t.Fatalf("备份恢复后应保留快照零值和采集时间: %+v, %v", restoredSample, err)
 	}
 }

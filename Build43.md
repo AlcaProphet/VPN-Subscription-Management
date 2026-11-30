@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 0 | 基线复核、迁移前置核实和测试数据准备 | ☑ 已验收（2026-11-30） |
 | 1 | 平台目录和适配器归口 | ☑ 已验收（2026-11-30） |
-| 2 | 账号、主机、最新快照和前向迁移 | ☐ 未开始 |
+| 2 | 账号、主机、最新快照和前向迁移 | ☑ 已验收（2026-11-30） |
 | 3 | 账号续期、采集周期、手动任务和结果写回 | ☐ 未开始 |
 | 4 | 新管理接口、旧接口兼容及首页数据合同 | ☐ 未开始 |
 | 5 | 管理设置和成员首页 | ☐ 未开始 |
@@ -85,7 +85,7 @@ Step 0 已将新主机默认停用、立即采集异步受理和双真实 V.PS �
 
 - **目标**　落库站点设置、多个账号、主机绑定和最新快照，使旧库可以安全升级。
 - **前置条件**　Step 1 通过，当前迁移末尾已复核。用户已确认 V.PS Service ID 在全平台唯一，主机表沿用 `UNIQUE (provider, instance_id)`。
-- **产出文件与操作**　在 `backend/migrations/` 追加候选 `0004_provider_traffic_usage.sql`，调整 [存储服务](backend/internal/providertraffic/service.go) 和相关测试。同步现行应用的读写查询，保持本步完成后旧站内入口可运行。历史 `0003` 合同测试固定在 `0001–0003`，正式合同覆盖新链。复核 [配置覆盖](backend/internal/config/export.go#L796)、[清空](backend/internal/dataclear/dataclear.go#L65) 和 [整库备份](backend/internal/backup/backup.go#L31) 的真实入口。
+- **产出文件与操作**　在迁移链追加 [0004_provider_traffic_usage.sql](backend/migrations/0004_provider_traffic_usage.sql)，调整 [存储服务](backend/internal/providertraffic/service.go) 和相关测试。同步现行应用的读写查询，保持本步完成后旧站内入口可运行。历史 `0003` 合同测试固定在 `0001–0003`，正式合同覆盖新链。复核 [配置覆盖](backend/internal/config/export.go#L796)、[清空](backend/internal/dataclear/dataclear.go#L65) 和 [整库备份](backend/internal/backup/backup.go#L31) 的真实入口。
 - **参考流程**　`旧表改名 → 创建设置、账号、主机、快照 → 复制设置、原密文和主机 → 删除旧子表与旧根表 → 同事务登记版本`。新建 V.PS 账号及首台主机使用一次 `TxImmediate`。同设置、同平台账号外键约束归属，快照按主机和当前绑定修订读取。迁移保留旧共享凭据对应的账号，即使目前没有主机。旧库只有主机时保留绑定并标记待补凭据。
 - **验收标准**　空库与真实 `0001–0003` 链均可打开，含两家绑定、仅 V.PS 凭据及缺凭据旧库。迁移前后原密文可解密，主机 ID、开关、折半和编辑修订保留。失败注入时结构、数据和版本一起回滚，重试及重复打开幂等。同一 V.PS Service ID 在同账号和跨账号重复绑定时均被拒绝。新建账号并添加首台主机时遇到此冲突，两项写入一起回滚。有关联主机的账号不可单独删除，删除主机级联清除快照，删除设置根只清理追踪表。快照测试区分零值、无成功样本与上次成功，配置覆盖失败仍保留原数据。
 - **验证命令**　共同门禁及以下命令。
@@ -245,9 +245,22 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 | 验证 | `go build ./...`、`go vet ./...`、`go test ./...`、`go test -race -count=1 ./internal/providertraffic ./internal/server` 和 `go run ./cmd/errgate` 通过。前端 `npm run build` 通过，Vite 报告一个超过 600 kB 的产物分块。定向前端 4 个文件、77 项测试通过。文档 87 个仓库内链接及 `git diff --check` 通过。 |
 | 后续验收 | Step 2 实施前向迁移，Step 3 按账号隔离续期，Step 4 投影目录，Step 5 接入前端，Step 7 对真实平台复验。 |
 
+### Step 2 验收记录（2026-11-30）
+
+| 检查 | 结果 |
+| --- | --- |
+| 提交与范围 | 执行基线为 `beta` / `375d7d19ca0f0ff2515a57edd280a37de44ae7d2`，开始时工作树干净。交付在本地工作树。现行 HTTP 入口通过新版表结构读写，V.PS 按主机关联账号读取凭据，轮换按账号 ID 和凭据修订写入。[存储服务](backend/internal/providertraffic/service.go) |
+| 迁移与回滚 | 空库、两家绑定、仅共享凭据、已有 V.PS 主机但无凭据、旧版整库备份恢复副本均完成正式迁移及重开。历史合同固定在 `0001–0003`。在登记版本 4 时注入故障，确认旧结构、数据和版本一同回滚，移除注入后重试成功。SQLite 完整性和外键检查通过。[正式迁移](backend/migrations/0004_provider_traffic_usage.sql) · [迁移测试](backend/internal/store/provider_traffic_usage_test.go) |
+| v4.1.7 数据对照 | 本地证据目录为 `~/Library/Caches/vpn-sub-build43/step2-375d7d1.w7JcmDlu/`。使用 `migrate_and_verify.go` 通过仓库 Go 迁移器及加密服务验收，`verify.py` 对比隔离副本。四份旧库的 34 张非追踪表结构及行数据、3 个文件及内容版本链接均一致。签名密钥、SMTP 与两家已有凭据的解密结果相同，主机 ID、顺序、启停、折半、绑定修订和编辑修订保留，首页开关继承原采集开关。 |
+| 账号约束与快照 | 新账号和首台停用主机在一次事务保存。相同 Service ID 在同账号和跨账号的重复绑定均被拒绝，重复实例导致新账号和主机一起回滚。有关联主机的账号拒绝删除。快照区分未采集、首次失败和已成功的零值。后续失败、改名和折半保留上次成功值及时间。换绑清除旧快照，旧修订写入被拒绝。[数据层回归](backend/internal/providertraffic/usage_test.go) |
+| 导入、清空与备份 | v1/v2 配置覆盖成功时级联清理账号、主机和快照，注入事务失败时保留原值。配置导出排除追踪数据。整站 RESET 通过实际迁移链覆盖全部追踪表。整库备份恢复后原签名密钥可解密主机和账号凭据，零值快照及采集时间保留。[覆盖测试](backend/internal/config/provider_traffic_import_test.go) · [清空测试](backend/internal/dataclear/dataclear_test.go) · [备份测试](backend/internal/backup/backup_test.go) |
+| 验证 | Go 1.26.4 的 `go build ./...`、`go vet ./...`、`go test ./...`、Step 2 五个包的 `-race -count=1` 和 `go run ./cmd/errgate` 均通过，另通过 `go test -race -count=1 ./internal/server -run ProviderTraffic`。前端 `npm run build` 与 77 项定向测试通过，Vite 报告一个超过 600 kB 的产物分块。文档链接及 `git diff --check` 通过。 |
+| 后续验收 | Step 3 接入采集链结果写回及按账号隔离调度，Step 6 进行候选容器升级及回退，Step 7 进行真实平台对账和发布验收。 |
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-11-30 | 根据 Design8、构建前研究和用户确认，建立 Step 0～7 的构建与发布验收计划。 |
 | v1.1 | 2026-11-30 | Step 0 基线验收通过，保留旧版样本与备份，记录隔离出站和 Step 2、Step 7 的前置核实项。 |
 | v1.2 | 2026-11-30 | 用户确认 V.PS Service ID 在全平台唯一，明确 Step 2 唯一约束和跨账号重复绑定验收。 |
 | v1.3 | 2026-11-30 | Step 1 本地验收通过，记录平台目录、适配分流、请求合同和兼容性证据。 |
+| v1.4 | 2026-11-30 | Step 2 本地验收通过，记录正式迁移、账号与快照、配置覆盖、清空和备份证据。 |

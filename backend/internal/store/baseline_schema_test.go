@@ -790,6 +790,19 @@ func providerTrafficV2FS(t *testing.T) fs.FS {
 	return files
 }
 
+// providerTrafficV3FS 将历史主机合同固定在 0003。
+func providerTrafficV3FS(t *testing.T) fstest.MapFS {
+	t.Helper()
+	files := providerTrafficV2FS(t).(fstest.MapFS)
+	const path = "0003_provider_traffic_hosts.sql"
+	data, err := fs.ReadFile(migrations.FS, path)
+	if err != nil {
+		t.Fatalf("读取 0003 迁移失败: %v", err)
+	}
+	files[path] = &fstest.MapFile{Data: data}
+	return files
+}
+
 func TestProviderTrafficHostsMigration(t *testing.T) {
 	ctx := context.Background()
 	st := openMigratedStore(t, "provider-traffic-v2.db", providerTrafficV2FS(t))
@@ -800,7 +813,7 @@ func TestProviderTrafficHostsMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := st.Migrate(ctx, migrations.FS); err != nil {
+		if err := st.Migrate(ctx, providerTrafficV3FS(t)); err != nil {
 			t.Fatal(err)
 		}
 	}

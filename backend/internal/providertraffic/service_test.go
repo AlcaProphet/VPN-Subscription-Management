@@ -555,8 +555,8 @@ func assertProviderOrder(t *testing.T, settings Settings) {
 func rawBinding(t *testing.T, st *store.Store, provider Provider) (enabled int, instanceID, ciphertext, revision string) {
 	t.Helper()
 	var instance, credential, currentRevision sql.NullString
-	err := st.DB().QueryRow(`SELECT h.enabled, h.instance_id, COALESCE(h.credential_ciphertext, s.vps_credential_ciphertext), h.revision
-	FROM provider_traffic_hosts h JOIN provider_traffic_settings s ON s.id = h.settings_id WHERE h.id = ?`, provider).
+	err := st.DB().QueryRow(`SELECT h.enabled, h.instance_id, COALESCE(h.credential_ciphertext, a.credential_ciphertext), h.revision
+	FROM provider_traffic_hosts h LEFT JOIN provider_traffic_accounts a ON a.id = h.account_id WHERE h.id = ?`, provider).
 		Scan(&enabled, &instance, &credential, &currentRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", "", ""

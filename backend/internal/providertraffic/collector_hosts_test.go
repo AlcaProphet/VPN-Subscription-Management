@@ -95,6 +95,7 @@ func TestCollectorMultipleHostsAndHalfRemaining(t *testing.T) {
 	h.setConfigured(t, true)
 	ctx := context.Background()
 	var kiwiQueries, tokenRefreshes, vpsQueries atomic.Int32
+	vpsHosts := make(map[string]hostKey)
 	h.c.providers[ProviderKiwiVM].fetcher = &fakeKiwiVM{fetch: func(_ context.Context, instance, _ string) (TrafficSample, error) {
 		kiwiQueries.Add(1)
 		if instance == "1002" {
@@ -118,7 +119,7 @@ func TestCollectorMultipleHostsAndHalfRemaining(t *testing.T) {
 				t.Errorf("读取账号设置失败: %v", err)
 				return TrafficSample{}, err
 			}
-			credential, err := h.svc.loadCredential(ctx, legacyKey(ProviderVPS), settings.VPSRevision)
+			credential, err := h.svc.loadCredential(ctx, vpsHosts[instance], settings.VPSRevision)
 			if err != nil || credential != "synthetic-rotated" || token != access {
 				t.Errorf("两台主机均应使用同一轮续期且先落库: %v", err)
 			}
@@ -149,6 +150,11 @@ func TestCollectorMultipleHostsAndHalfRemaining(t *testing.T) {
 	}
 	if len(settings.Hosts) != 4 {
 		t.Fatalf("应保存四台主机: %+v", settings.Hosts)
+	}
+	for _, host := range settings.Hosts {
+		if host.Provider == ProviderVPS {
+			vpsHosts[host.InstanceID] = host.key()
+		}
 	}
 	h.setTotal(t, true)
 	h.start(t)

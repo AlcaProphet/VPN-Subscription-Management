@@ -299,7 +299,7 @@ func TestCollectorVPSCommitFailureNoResource(t *testing.T) {
 	const triggerName = "synthetic_vps_credential_failure"
 	if _, err := h.st.DB().ExecContext(context.Background(), `
 		CREATE TRIGGER `+triggerName+`
-		BEFORE UPDATE OF vps_credential_ciphertext ON provider_traffic_settings
+		BEFORE UPDATE OF credential_ciphertext ON provider_traffic_accounts
 		BEGIN
 			SELECT RAISE(ABORT, 'synthetic credential update failure');
 		END;`); err != nil {

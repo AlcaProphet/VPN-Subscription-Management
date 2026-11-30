@@ -30,12 +30,24 @@ func insertProviderTrafficBinding(t *testing.T, st *store.Store, instanceID, cip
 		 VALUES ('kiwivm', 'kiwivm', 'JP01', ?, 1, ?, 'synthetic-revision', 'synthetic-edit')`, instanceID, ciphertext); err != nil {
 		t.Fatalf("写入功能绑定失败: %v", err)
 	}
+	if _, err := st.DB().Exec(`
+		INSERT INTO provider_traffic_accounts (id, provider, name, credential_ciphertext, credential_revision, edit_revision)
+		VALUES ('vps-import', 'vps', '合成账号', 'synthetic-account-cipher', 'account-revision', 'account-edit');
+		INSERT INTO provider_traffic_hosts (id, provider, name, instance_id, enabled, account_id, revision, edit_revision)
+		VALUES ('vps-import-host', 'vps', '合成主机', '2001', 1, 'vps-import', 'vps-revision', 'vps-edit');
+		INSERT INTO provider_traffic_latest (host_id, binding_revision, attempted_at, sampled_at, remaining, unit)
+		VALUES ('vps-import-host', 'vps-revision', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 'GB');
+	`); err != nil {
+		t.Fatalf("写入功能账号、主机和快照失败: %v", err)
+	}
 }
 
 func providerTrafficRows(t *testing.T, st *store.Store) int {
 	t.Helper()
 	var rows int
-	if err := st.DB().QueryRow(`SELECT (SELECT COUNT(*) FROM provider_traffic_settings) + (SELECT COUNT(*) FROM provider_traffic_hosts)`).Scan(&rows); err != nil {
+	if err := st.DB().QueryRow(`SELECT (SELECT COUNT(*) FROM provider_traffic_settings) +
+		(SELECT COUNT(*) FROM provider_traffic_hosts) + (SELECT COUNT(*) FROM provider_traffic_accounts) +
+		(SELECT COUNT(*) FROM provider_traffic_latest)`).Scan(&rows); err != nil {
 		t.Fatalf("查询功能绑定失败: %v", err)
 	}
 	return rows
@@ -60,7 +72,8 @@ func TestExportExcludesProviderTrafficBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("序列化导出内容失败: %v", err)
 	}
-	for _, forbidden := range []string{"900000001", "synthetic-ciphertext-900000001", "synthetic-revision", "provider_traffic"} {
+	for _, forbidden := range []string{"900000001", "synthetic-ciphertext-900000001", "synthetic-revision",
+		"provider_traffic", "synthetic-account-cipher", "vps-import-host"} {
 		if strings.Contains(string(plain), forbidden) {
 			t.Fatalf("导出包不应包含功能绑定信息 %q: %s", forbidden, plain)
 		}
@@ -151,6 +164,7 @@ func TestImportV1RollbackPreservesProviderTrafficBinding(t *testing.T) {
 	if instanceID != "900000004" || ciphertext != "synthetic-ciphertext-900000004" || revision != "synthetic-revision" {
 		t.Fatalf("v1 回滚后绑定被改变: instance=%q ciphertext=%q revision=%q", instanceID, ciphertext, revision)
 	}
+	assertProviderTrafficAccountAndSample(t, target)
 }
 
 // TestImportV2RollbackPreservesProviderTrafficBinding v2 覆盖事务失败时保留原功能绑定。
@@ -184,6 +198,22 @@ func TestImportV2RollbackPreservesProviderTrafficBinding(t *testing.T) {
 	}
 	if instanceID != "900000005" || ciphertext != "synthetic-ciphertext-900000005" || revision != "synthetic-revision" {
 		t.Fatalf("v2 回滚后绑定被改变: instance=%q ciphertext=%q revision=%q", instanceID, ciphertext, revision)
+	}
+	assertProviderTrafficAccountAndSample(t, target)
+}
+
+func assertProviderTrafficAccountAndSample(t *testing.T, st *store.Store) {
+	t.Helper()
+	var ciphertext, revision, unit string
+	var remaining float64
+	if err := st.DB().QueryRow(`SELECT a.credential_ciphertext, l.binding_revision, l.unit, l.remaining
+		FROM provider_traffic_hosts h JOIN provider_traffic_accounts a ON a.id = h.account_id
+		JOIN provider_traffic_latest l ON l.host_id = h.id WHERE h.id = 'vps-import-host'`).
+		Scan(&ciphertext, &revision, &unit, &remaining); err != nil {
+		t.Fatal(err)
+	}
+	if ciphertext != "synthetic-account-cipher" || revision != "vps-revision" || unit != "GB" || remaining != 0 {
+		t.Fatal("回滚后应保留原账号凭据及快照")
 	}
 }
 

@@ -34,6 +34,8 @@ var (
 	// ErrRevisionConflict 表示绑定修订缺失、为空或与当前绑定不匹配。
 	ErrRevisionConflict    = errors.New("绑定修订冲突")
 	ErrInvalidHostName     = errors.New("主机名称必须为 1 到 64 个字符")
+	ErrInvalidAccountName  = errors.New("账号名称必须为 1 到 64 个字符")
+	ErrInvalidInterval     = errors.New("采集周期必须为 5 到 1440 分钟")
 	ErrDuplicateInstance   = errors.New("该实例已添加")
 	ErrVPSAccountRequired  = errors.New("请先保存 V.PS 账号凭据")
 	ErrVPSHostsExist       = errors.New("请先解除所有 V.PS 主机绑定")
@@ -62,6 +64,7 @@ type SaveBindingInput struct {
 // ProviderBinding 是单家已提交的本地状态；不包含凭据密文。
 type ProviderBinding struct {
 	ID                   string
+	AccountID            string
 	Name                 string
 	HalfRemaining        bool
 	EditRevision         string
@@ -70,15 +73,24 @@ type ProviderBinding struct {
 	InstanceID           string
 	Revision             string
 	CredentialConfigured bool
+	accountRevision      string
 }
 
 // Settings 是两家固定顺序的本地设置；无功能表记录时返回默认关闭且未绑定。
 type Settings struct {
-	Enabled     bool
-	Providers   []ProviderBinding
-	Hosts       []ProviderBinding
-	VPSRevision string
+	Enabled         bool
+	HomeEnabled     bool
+	IntervalMinutes int
+	Providers       []ProviderBinding
+	Hosts           []ProviderBinding
+	VPSRevision     string
 }
+
+const (
+	defaultIntervalMinutes = 15
+	minIntervalMinutes     = 5
+	maxIntervalMinutes     = 1440
+)
 
 type hostKey struct {
 	provider Provider
@@ -97,6 +109,7 @@ func (b ProviderBinding) key() hostKey {
 type SaveHostInput struct {
 	Provider      Provider
 	ID            string
+	AccountID     string
 	Name          string
 	Enabled       bool
 	HalfRemaining bool
@@ -164,6 +177,36 @@ func (s *Service) setEnabled(ctx context.Context, enabled bool) (settingsChange,
 	})
 }
 
+// SaveSiteSettings 保存独立的采集开关、首页开关和采集周期。
+func (s *Service) SaveSiteSettings(ctx context.Context, enabled, homeEnabled bool, intervalMinutes int) (Settings, error) {
+	if intervalMinutes < minIntervalMinutes || intervalMinutes > maxIntervalMinutes {
+		return Settings{}, ErrInvalidInterval
+	}
+	change, err := s.changeSettings(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_traffic_settings (id, enabled, home_enabled, interval_minutes)
+			VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled,
+				home_enabled = excluded.home_enabled, interval_minutes = excluded.interval_minutes`,
+			boolToInt(enabled), boolToInt(homeEnabled), intervalMinutes); err != nil {
+			return fmt.Errorf("保存云服务商流量站点设置失败: %w", err)
+		}
+		return nil
+	})
+	return change.after, err
+}
+
+// SaveUsageHost 保存正式版主机。新主机默认停用，旧接口保留原有保存语义。
+func (s *Service) SaveUsageHost(ctx context.Context, in SaveHostInput) (Settings, error) {
+	if in.ID == "" {
+		definition, ok := s.catalog.lookup(in.Provider)
+		if ok && definition.CredentialScope == CredentialAccount && in.AccountID == "" {
+			return Settings{}, ErrVPSAccountRequired
+		}
+		in.Enabled = false
+	}
+	change, err := s.saveHost(ctx, in, false)
+	return change.after, err
+}
+
 // SaveBinding 在单个 TxImmediate 事务内完成当前绑定读取、修订校验、凭据加密和写入。
 // 首次绑定要求 revision=null 且提交凭据；已有绑定按编辑修订校验。
 // 正常服务的设置入口使用 Collector.SaveBinding 交接调度。
@@ -180,126 +223,138 @@ func (s *Service) saveBinding(ctx context.Context, in SaveBindingInput) (setting
 }
 
 func (s *Service) saveHost(ctx context.Context, in SaveHostInput, legacy bool) (settingsChange, error) {
-	definition, ok := s.catalog.lookup(in.Provider)
-	if !ok {
-		return settingsChange{}, ErrUnknownProvider
-	}
-	if !definition.validateInstance(in.InstanceID) {
-		return settingsChange{}, ErrInvalidInstanceID
-	}
-	in.Name = strings.TrimSpace(in.Name)
-	if !legacy && (in.Name == "" || utf8.RuneCountInString(in.Name) > 64 || strings.ContainsRune(in.Name, 0)) {
-		return settingsChange{}, ErrInvalidHostName
-	}
-	if err := validateCredentialInput(in.Credential); err != nil {
+	definition, err := s.validateHostInput(&in, legacy)
+	if err != nil {
 		return settingsChange{}, err
-	}
-	accountCredential := definition.CredentialScope == CredentialAccount
-	if !legacy && accountCredential && !in.Credential.Omitted {
-		return settingsChange{}, ErrInvalidCredential
 	}
 	return s.changeSettings(ctx, func(tx *sql.Tx) error {
 		if err := ensureSettingsRow(ctx, tx); err != nil {
 			return err
 		}
-		key := hostKey{provider: in.Provider, id: in.ID}
-		current, err := readHost(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		creating := current.ID == ""
-		if legacy {
-			in.Name = current.Name
-			in.HalfRemaining = current.HalfRemaining
-			if creating {
-				in.Name = definition.Label
-			}
-		}
+		return s.writeHost(ctx, tx, in, definition, legacy)
+	})
+}
+
+func (s *Service) validateHostInput(in *SaveHostInput, legacy bool) (providerDefinition, error) {
+	definition, ok := s.catalog.lookup(in.Provider)
+	if !ok {
+		return providerDefinition{}, ErrUnknownProvider
+	}
+	if !definition.validateInstance(in.InstanceID) {
+		return providerDefinition{}, ErrInvalidInstanceID
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if !legacy && !validDisplayName(in.Name) {
+		return providerDefinition{}, ErrInvalidHostName
+	}
+	if err := validateCredentialInput(in.Credential); err != nil {
+		return providerDefinition{}, err
+	}
+	if !legacy && definition.CredentialScope == CredentialAccount && !in.Credential.Omitted {
+		return providerDefinition{}, ErrInvalidCredential
+	}
+	if definition.CredentialScope == CredentialHost && in.AccountID != "" {
+		return providerDefinition{}, ErrInvalidCredential
+	}
+	return definition, nil
+}
+
+func (s *Service) writeHost(ctx context.Context, tx *sql.Tx, in SaveHostInput, definition providerDefinition, legacy bool) error {
+	accountCredential := definition.CredentialScope == CredentialAccount
+	key := hostKey{provider: in.Provider, id: in.ID}
+	current, err := readHost(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	creating := current.ID == ""
+	if legacy {
+		in.Name = current.Name
+		in.HalfRemaining = current.HalfRemaining
 		if creating {
-			if in.Revision != nil || (!legacy && in.ID != "") {
-				return ErrRevisionConflict
-			}
-			if !legacy {
-				key.id, err = generateRevision()
-				if err != nil {
-					return fmt.Errorf("生成主机标识失败: %w", err)
-				}
-			}
-		} else if in.Revision == nil || *in.Revision != current.EditRevision {
+			in.Name = definition.Label
+		}
+	}
+	if creating {
+		if in.Revision != nil || (!legacy && in.ID != "") {
 			return ErrRevisionConflict
 		}
-		targetChanged := creating || current.InstanceID != in.InstanceID
-		if (!accountCredential || legacy) && targetChanged && in.Credential.Omitted {
-			return ErrCredentialRequired
+		if !legacy {
+			key.id, err = generateRevision()
+			if err != nil {
+				return fmt.Errorf("生成主机标识失败: %w", err)
+			}
 		}
+	} else if in.Revision == nil || *in.Revision != current.EditRevision {
+		return ErrRevisionConflict
+	}
+	targetChanged := creating || current.InstanceID != in.InstanceID
+	if (!accountCredential || legacy) && targetChanged && in.Credential.Omitted {
+		return ErrCredentialRequired
+	}
 
-		if accountCredential {
-			var account sql.NullString
-			if err := tx.QueryRowContext(ctx, `SELECT vps_revision FROM provider_traffic_settings WHERE id = 1`).Scan(&account); err != nil {
-				return fmt.Errorf("读取 V.PS 账号修订失败: %w", err)
-			}
-			if legacy && !in.Credential.Omitted {
-				var otherHosts bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provider_traffic_hosts
-					WHERE provider = ? AND id <> ?)`, key.provider, key.id).Scan(&otherHosts); err != nil {
-					return fmt.Errorf("检查 V.PS 主机失败: %w", err)
-				}
-				if otherHosts {
-					return ErrVPSSharedCredential
-				}
-			} else if !account.Valid {
-				return ErrVPSAccountRequired
-			}
+	var accountID any
+	if accountCredential {
+		id := in.AccountID
+		if id == "" {
+			id = current.AccountID
 		}
+		if id == "" {
+			id = legacyVPSAccountID
+		}
+		if err := checkHostAccount(ctx, tx, key, id, legacy && !in.Credential.Omitted); err != nil {
+			return err
+		}
+		targetChanged = targetChanged || id != current.AccountID
+		accountID = id
+	}
 
-		revision := current.Revision
-		if targetChanged || !in.Credential.Omitted {
-			revision, err = s.newRevision()
-			if err != nil {
-				return fmt.Errorf("生成绑定修订失败: %w", err)
-			}
-		}
-		editRevision := current.EditRevision
-		if revision != current.Revision {
-			editRevision = revision
-		} else if in.Name != current.Name || in.Enabled != current.Enabled || in.HalfRemaining != current.HalfRemaining {
-			editRevision, err = s.newRevision()
-			if err != nil {
-				return fmt.Errorf("生成设置修订失败: %w", err)
-			}
-		}
-		ciphertext := current.Ciphertext
-		if !in.Credential.Omitted {
-			encrypted, err := s.cfg.EncryptWithTx(ctx, tx, in.Credential.Value)
-			if err != nil {
-				return fmt.Errorf("加密服务商凭据失败: %w", err)
-			}
-			if accountCredential {
-				if err := writeVPSAccount(ctx, tx, encrypted, revision); err != nil {
-					return err
-				}
-			} else {
-				ciphertext = sql.NullString{String: encrypted, Valid: true}
-			}
-		}
-		query := `INSERT INTO provider_traffic_hosts
-			(provider, instance_id, name, enabled, half_remaining, credential_ciphertext, revision, edit_revision, id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-		if !creating {
-			query = `UPDATE provider_traffic_hosts SET provider = ?, instance_id = ?, name = ?, enabled = ?,
-				half_remaining = ?, credential_ciphertext = ?, revision = ?, edit_revision = ? WHERE id = ?`
-		}
-		_, err = tx.ExecContext(ctx, query, key.provider, in.InstanceID, in.Name, boolToInt(in.Enabled),
-			boolToInt(in.HalfRemaining), ciphertext, revision, editRevision, key.id)
-		var sqliteErr *sqlite.Error
-		if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
-			return ErrDuplicateInstance
-		}
+	revision := current.Revision
+	if targetChanged || !in.Credential.Omitted {
+		revision, err = s.newRevision()
 		if err != nil {
-			return fmt.Errorf("保存服务商主机失败: %w", err)
+			return fmt.Errorf("生成绑定修订失败: %w", err)
 		}
-		return nil
-	})
+	}
+	editRevision := current.EditRevision
+	if revision != current.Revision {
+		editRevision = revision
+	} else if in.Name != current.Name || in.Enabled != current.Enabled || in.HalfRemaining != current.HalfRemaining {
+		editRevision, err = s.newRevision()
+		if err != nil {
+			return fmt.Errorf("生成设置修订失败: %w", err)
+		}
+	}
+	ciphertext := current.Ciphertext
+	if !in.Credential.Omitted {
+		encrypted, err := s.cfg.EncryptWithTx(ctx, tx, in.Credential.Value)
+		if err != nil {
+			return fmt.Errorf("加密服务商凭据失败: %w", err)
+		}
+		if accountCredential {
+			if err := writeLegacyVPSAccount(ctx, tx, encrypted, revision); err != nil {
+				return err
+			}
+		} else {
+			ciphertext = sql.NullString{String: encrypted, Valid: true}
+		}
+	}
+	query := `INSERT INTO provider_traffic_hosts
+			(provider, instance_id, name, enabled, half_remaining, account_id, credential_ciphertext, revision, edit_revision, id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if !creating {
+		query = `UPDATE provider_traffic_hosts SET provider = ?, instance_id = ?, name = ?, enabled = ?,
+				half_remaining = ?, account_id = ?, credential_ciphertext = ?, revision = ?, edit_revision = ? WHERE id = ?`
+	}
+	_, err = tx.ExecContext(ctx, query, key.provider, in.InstanceID, in.Name, boolToInt(in.Enabled),
+		boolToInt(in.HalfRemaining), accountID, ciphertext, revision, editRevision, key.id)
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		return ErrDuplicateInstance
+	}
+	if err != nil {
+		return fmt.Errorf("保存服务商主机失败: %w", err)
+	}
+	return nil
 }
 
 // ClearBinding 解除旧版接口对应的单台主机。
@@ -328,9 +383,8 @@ func (s *Service) clearHost(ctx context.Context, key hostKey, revision string, l
 			return fmt.Errorf("解除服务商绑定失败: %w", err)
 		}
 		if legacy && definition.CredentialScope == CredentialAccount {
-			if _, err := tx.ExecContext(ctx, `UPDATE provider_traffic_settings
-				SET vps_credential_ciphertext = NULL, vps_revision = NULL WHERE id = 1
-				AND NOT EXISTS (SELECT 1 FROM provider_traffic_hosts WHERE provider = ?)`, key.provider); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM provider_traffic_accounts WHERE id = ? AND legacy = 1
+				AND NOT EXISTS (SELECT 1 FROM provider_traffic_hosts WHERE account_id = ?)`, current.AccountID, current.AccountID); err != nil {
 				return fmt.Errorf("清除 V.PS 账号失败: %w", err)
 			}
 		}
@@ -343,22 +397,16 @@ func (s *Service) saveVPSAccount(ctx context.Context, revision, credential strin
 		if err := ensureSettingsRow(ctx, tx); err != nil {
 			return err
 		}
-		var current sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT vps_revision FROM provider_traffic_settings WHERE id = 1`).Scan(&current); err != nil {
+		var current string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT credential_revision
+			FROM provider_traffic_accounts WHERE id = ?), '')`, legacyVPSAccountID).Scan(&current); err != nil {
 			return fmt.Errorf("读取 V.PS 账号修订失败: %w", err)
 		}
-		if current.String != revision {
+		if current != revision {
 			return ErrRevisionConflict
 		}
 		if credential == "" {
-			var hasHosts bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provider_traffic_hosts WHERE provider = 'vps')`).Scan(&hasHosts); err != nil {
-				return fmt.Errorf("检查 V.PS 主机失败: %w", err)
-			}
-			if hasHosts {
-				return ErrVPSHostsExist
-			}
-			return writeVPSAccount(ctx, tx, nil, nil)
+			return deleteVPSAccount(ctx, tx, legacyVPSAccountID)
 		}
 		ciphertext, err := s.cfg.EncryptWithTx(ctx, tx, credential)
 		if err != nil {
@@ -368,23 +416,15 @@ func (s *Service) saveVPSAccount(ctx context.Context, revision, credential strin
 		if err != nil {
 			return fmt.Errorf("生成 V.PS 账号修订失败: %w", err)
 		}
-		if err := writeVPSAccount(ctx, tx, ciphertext, next); err != nil {
+		if err := writeLegacyVPSAccount(ctx, tx, ciphertext, next); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE provider_traffic_hosts SET revision = lower(hex(randomblob(16))),
-			edit_revision = lower(hex(randomblob(16))) WHERE provider = 'vps'`); err != nil {
+			edit_revision = lower(hex(randomblob(16))) WHERE account_id = ?`, legacyVPSAccountID); err != nil {
 			return fmt.Errorf("更新 V.PS 主机修订失败: %w", err)
 		}
 		return nil
 	})
-}
-
-func writeVPSAccount(ctx context.Context, tx *sql.Tx, ciphertext, revision any) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE provider_traffic_settings
-		SET vps_credential_ciphertext = ?, vps_revision = ? WHERE id = 1`, ciphertext, revision); err != nil {
-		return fmt.Errorf("保存 V.PS 账号凭据失败: %w", err)
-	}
-	return nil
 }
 
 // changeSettings 在同一写事务内验证模式并记录变更前后状态，只交付成功提交的变化。
@@ -469,43 +509,54 @@ func (s *Service) UpdateCredentialByRevision(ctx context.Context, provider Provi
 	if !ok {
 		return false, ErrUnknownProvider
 	}
-	var check, update string
-	args := []any{revision}
 	if definition.CredentialScope == CredentialAccount {
-		check = `SELECT 1 FROM provider_traffic_settings WHERE id = 1 AND vps_revision = ?`
-		update = `UPDATE provider_traffic_settings SET vps_credential_ciphertext = ? WHERE id = 1 AND vps_revision = ?`
-	} else {
-		check = `SELECT 1 FROM provider_traffic_hosts WHERE revision = ? AND provider = ? AND id = ?`
-		update = `UPDATE provider_traffic_hosts SET credential_ciphertext = ? WHERE revision = ? AND provider = ? AND id = ?`
-		args = append(args, provider, legacyKey(provider).id)
+		return s.updateAccountCredential(ctx, legacyVPSAccountID, revision, credential)
 	}
+	return s.rotateCredential(ctx, revision, credential,
+		`SELECT EXISTS(SELECT 1 FROM provider_traffic_hosts WHERE revision = ? AND provider = ? AND id = ?)`,
+		`UPDATE provider_traffic_hosts SET credential_ciphertext = ? WHERE revision = ? AND provider = ? AND id = ?`,
+		provider, legacyKey(provider).id)
+}
+
+func (s *Service) updateAccountCredential(ctx context.Context, id, revision, credential string) (bool, error) {
+	return s.rotateCredential(ctx, revision, credential,
+		`SELECT EXISTS(SELECT 1 FROM provider_traffic_accounts WHERE credential_revision = ? AND id = ?)`,
+		`UPDATE provider_traffic_accounts SET credential_ciphertext = ? WHERE credential_revision = ? AND id = ?`, id)
+}
+
+func (s *Service) rotateCredential(ctx context.Context, revision, credential, check, update string, keys ...any) (bool, error) {
 	if revision == "" {
 		return false, nil
 	}
 	if strings.TrimSpace(credential) == "" {
 		return false, ErrInvalidCredential
 	}
+	args := append([]any{revision}, keys...)
 	var updated bool
 	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
-		var one int
-		err := tx.QueryRowContext(ctx, check, args...).Scan(&one)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, check, args...).Scan(&exists); err != nil {
 			return fmt.Errorf("校验服务商凭据修订失败: %w", err)
+		}
+		if !exists {
+			return nil
 		}
 		ciphertext, err := s.cfg.EncryptWithTx(ctx, tx, credential)
 		if err != nil {
 			return fmt.Errorf("加密服务商凭据失败: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, update, append([]any{ciphertext}, args...)...); err != nil {
+		result, err := tx.ExecContext(ctx, update, append([]any{ciphertext}, args...)...)
+		if err != nil {
 			return fmt.Errorf("更新服务商凭据失败: %w", err)
 		}
-		updated = true
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("读取凭据更新行数失败: %w", err)
+		}
+		updated = affected == 1
 		return nil
 	})
-	return updated, err
+	return err == nil && updated, err
 }
 
 // LoadCredential 读取旧版绑定，仅供采集模块和绑定校验使用。
@@ -523,7 +574,7 @@ func (s *Service) LoadCredential(ctx context.Context, provider Provider) (instan
 	}
 	credentialRevision := binding.Revision
 	if definition.CredentialScope == CredentialAccount {
-		credentialRevision = binding.VPSRevision
+		credentialRevision = binding.accountRevision
 	}
 	credential, err = s.loadCredential(ctx, binding.key(), credentialRevision)
 	if err != nil {
@@ -540,8 +591,9 @@ func (s *Service) loadCredential(ctx context.Context, key hostKey, revision stri
 	var ciphertext string
 	var err error
 	if definition.CredentialScope == CredentialAccount {
-		err = s.store.DB().QueryRowContext(ctx, `SELECT vps_credential_ciphertext
-			FROM provider_traffic_settings WHERE id = 1 AND vps_revision = ?`, revision).Scan(&ciphertext)
+		err = s.store.DB().QueryRowContext(ctx, `SELECT a.credential_ciphertext
+			FROM provider_traffic_hosts h JOIN provider_traffic_accounts a ON a.id = h.account_id
+			WHERE h.id = ? AND h.provider = ? AND a.credential_revision = ?`, key.id, key.provider, revision).Scan(&ciphertext)
 	} else {
 		err = s.store.DB().QueryRowContext(ctx, `SELECT credential_ciphertext
 			FROM provider_traffic_hosts WHERE id = ? AND provider = ? AND revision = ?`,
@@ -571,29 +623,32 @@ type rowQuerier interface {
 
 func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, error) {
 	settings := Settings{
-		Providers: make([]ProviderBinding, 0, len(s.catalog)),
-		Hosts:     []ProviderBinding{},
+		IntervalMinutes: defaultIntervalMinutes,
+		Providers:       make([]ProviderBinding, 0, len(s.catalog)),
+		Hosts:           []ProviderBinding{},
 	}
 	hosts := make(map[Provider][]ProviderBinding, len(s.catalog))
 	legacy := make(map[Provider]ProviderBinding, len(s.catalog))
-	rows, err := q.QueryContext(ctx, `SELECT s.enabled, s.vps_revision, h.id, h.provider,
-		h.instance_id, h.name, h.enabled, h.half_remaining, h.revision, h.edit_revision
+	rows, err := q.QueryContext(ctx, `SELECT s.enabled, s.home_enabled, COALESCE(s.interval_minutes, ?),
+		legacy.credential_revision, h.id, h.provider, h.instance_id, h.name, h.enabled,
+		h.half_remaining, h.revision, h.edit_revision, h.account_id, a.credential_revision
 		FROM provider_traffic_settings s LEFT JOIN provider_traffic_hosts h ON h.settings_id = s.id
-		WHERE s.id = 1 ORDER BY h.rowid`)
+		LEFT JOIN provider_traffic_accounts a ON a.id = h.account_id
+		LEFT JOIN provider_traffic_accounts legacy ON legacy.id = ?
+		WHERE s.id = 1 ORDER BY h.rowid`, defaultIntervalMinutes, legacyVPSAccountID)
 	if err != nil {
 		return Settings{}, fmt.Errorf("读取服务器剩余流量设置失败: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var enabled bool
-		var account, id, provider, instance, name, revision, editRevision sql.NullString
+		var legacyRevision, id, provider, instance, name, revision, editRevision, accountID, accountRevision sql.NullString
 		var hostEnabled, half sql.NullBool
-		if err := rows.Scan(&enabled, &account, &id, &provider, &instance, &name,
-			&hostEnabled, &half, &revision, &editRevision); err != nil {
+		if err := rows.Scan(&settings.Enabled, &settings.HomeEnabled, &settings.IntervalMinutes,
+			&legacyRevision, &id, &provider, &instance, &name, &hostEnabled, &half, &revision,
+			&editRevision, &accountID, &accountRevision); err != nil {
 			return Settings{}, fmt.Errorf("读取服务器剩余流量主机失败: %w", err)
 		}
-		settings.Enabled = enabled
-		settings.VPSRevision = account.String
+		settings.VPSRevision = legacyRevision.String
 		if !id.Valid {
 			continue
 		}
@@ -602,10 +657,11 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 			return Settings{}, ErrUnknownProvider
 		}
 		binding := ProviderBinding{
-			ID: id.String, Provider: definition.ID, InstanceID: instance.String,
+			ID: id.String, AccountID: accountID.String, Provider: definition.ID, InstanceID: instance.String,
 			Name: name.String, Enabled: hostEnabled.Bool, HalfRemaining: half.Bool,
 			Revision: revision.String, EditRevision: editRevision.String,
-			CredentialConfigured: definition.CredentialScope == CredentialHost || account.Valid,
+			CredentialConfigured: definition.CredentialScope == CredentialHost || accountRevision.Valid,
+			accountRevision:      accountRevision.String,
 		}
 		hosts[binding.Provider] = append(hosts[binding.Provider], binding)
 		if binding.ID == string(binding.Provider) {
@@ -628,26 +684,26 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 
 type hostRow struct {
 	ProviderBinding
-	Ciphertext  sql.NullString
-	VPSRevision string
+	Ciphertext sql.NullString
 }
 
 func readHost(ctx context.Context, q rowQuerier, key hostKey) (hostRow, error) {
 	host := hostRow{ProviderBinding: ProviderBinding{Provider: key.provider}}
-	var account sql.NullString
+	var accountID, accountRevision sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT h.id, h.instance_id, h.name, h.enabled, h.half_remaining,
-		h.credential_ciphertext, h.revision, h.edit_revision, s.vps_revision
-		FROM provider_traffic_hosts h JOIN provider_traffic_settings s ON s.id = h.settings_id
+		h.credential_ciphertext, h.revision, h.edit_revision, h.account_id, a.credential_revision
+		FROM provider_traffic_hosts h LEFT JOIN provider_traffic_accounts a ON a.id = h.account_id
 		WHERE h.id = ? AND h.provider = ?`, key.id, key.provider).Scan(
 		&host.ID, &host.InstanceID, &host.Name, &host.Enabled, &host.HalfRemaining,
-		&host.Ciphertext, &host.Revision, &host.EditRevision, &account)
+		&host.Ciphertext, &host.Revision, &host.EditRevision, &accountID, &accountRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return hostRow{}, nil
 	}
 	if err != nil {
 		return hostRow{}, fmt.Errorf("读取服务商主机失败: %w", err)
 	}
-	host.VPSRevision = account.String
+	host.AccountID = accountID.String
+	host.accountRevision = accountRevision.String
 	return host, nil
 }
 
@@ -667,6 +723,10 @@ func validateCredentialInput(input CredentialInput) error {
 		return ErrInvalidCredential
 	}
 	return nil
+}
+
+func validDisplayName(name string) bool {
+	return name != "" && utf8.RuneCountInString(name) <= 64 && !strings.ContainsRune(name, 0)
 }
 
 func generateRevision() (string, error) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -257,34 +256,41 @@ func TestClearTablesTxClearsBuild4Tables(t *testing.T) {
 	}
 }
 
-// addProviderTrafficTable 在测试库中执行真实 0002 功能表迁移（不写 version 记录）。
-func addProviderTrafficTable(t *testing.T, st *store.Store) {
-	t.Helper()
-	data, err := fs.ReadFile(migrations.FS, "0002_provider_traffic.sql")
-	if err != nil {
-		t.Fatalf("读取 0002 迁移失败: %v", err)
-	}
-	if _, err := st.DB().Exec(string(data)); err != nil {
-		t.Fatalf("创建功能表失败: %v", err)
-	}
-}
-
-// TestClearAllClearsProviderTraffic RESET 共用清表事务应删除功能表数据并保留空表。
+// TestClearAllClearsProviderTraffic 按正式迁移链验证 RESET 对账号、主机及快照的级联。
 func TestClearAllClearsProviderTraffic(t *testing.T) {
-	st, svc, _ := newTestClear(t)
 	ctx := context.Background()
-	addProviderTrafficTable(t, st)
-	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO provider_traffic_settings
-		 (id, enabled, kiwivm_enabled, kiwivm_instance_id, kiwivm_credential_ciphertext, kiwivm_revision)
-		 VALUES (1, 1, 1, '123456', 'cipher', 'revision-1')`); err != nil {
+	dataDir := t.TempDir()
+	st, err := store.Open(dataDir, "test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := st.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := st.Migrate(ctx, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(st, dataDir, log.New("error", "console"))
+	if _, err := st.DB().ExecContext(ctx, `
+		INSERT INTO provider_traffic_settings (id, enabled, home_enabled, interval_minutes) VALUES (1, 1, 1, 60);
+		INSERT INTO provider_traffic_accounts (id, provider, name, credential_ciphertext, credential_revision, edit_revision)
+		VALUES ('vps-reset', 'vps', '账号', 'cipher', 'account-revision', 'account-edit');
+		INSERT INTO provider_traffic_hosts (id, provider, name, instance_id, enabled, account_id, revision, edit_revision)
+		VALUES ('vps-reset-host', 'vps', '主机', '2001', 1, 'vps-reset', 'host-revision', 'host-edit');
+		INSERT INTO provider_traffic_latest (host_id, binding_revision, attempted_at, error_category)
+		VALUES ('vps-reset-host', 'host-revision', CURRENT_TIMESTAMP, 'unavailable');
+	`); err != nil {
 		t.Fatalf("写入功能绑定失败: %v", err)
 	}
 	if err := svc.ClearAll(ctx, ConfirmWordReset); err != nil {
 		t.Fatalf("清空失败: %v", err)
 	}
 	var rows int
-	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM provider_traffic_settings`).Scan(&rows); err != nil {
+	if err := st.DB().QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM provider_traffic_settings) +
+		(SELECT COUNT(*) FROM provider_traffic_hosts) + (SELECT COUNT(*) FROM provider_traffic_accounts) +
+		(SELECT COUNT(*) FROM provider_traffic_latest)`).Scan(&rows); err != nil {
 		t.Fatalf("查询功能表失败: %v", err)
 	}
 	if rows != 0 {

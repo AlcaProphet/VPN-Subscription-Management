@@ -299,7 +299,7 @@ func (c *Collector) RefreshHost(ctx context.Context, provider Provider, id, revi
 }
 
 func (c *Collector) manualRefresh(ctx context.Context, key hostKey, revision string) (Result, error) {
-	binding, _, err := c.resolveBinding(ctx, key)
+	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {
 		return Result{}, err
 	}
@@ -559,7 +559,7 @@ func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualColl
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	}
-	binding, accountRevision, err := c.resolveBinding(ctx, key)
+	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {
 		if manual != nil {
 			return Result{}, discardOnIneligible(err)
@@ -587,7 +587,7 @@ func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualColl
 			return Result{}, discardOnIneligible(err)
 		}
 	} else {
-		credential, err = c.accountAccess(ctx, requestCtx, key, revision, accountRevision, adapter.refresh)
+		credential, err = c.accountAccess(ctx, requestCtx, binding, revision, adapter.refresh)
 	}
 	if err == nil {
 		if err := c.checkEligible(ctx, key, revision); err != nil {
@@ -599,7 +599,7 @@ func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualColl
 		sample, err = adapter.fetcher.FetchRemaining(ctx, binding.InstanceID, credential)
 		var upstream *UpstreamError
 		if adapter.refresh != nil && errors.As(err, &upstream) && upstream.Category == UpstreamAccessTokenRejected {
-			c.clearToken(accountRevision, credential)
+			c.clearToken(binding.accountRevision, credential)
 		}
 	}
 	if ctxErr := chainContextError(ctx, requestCtx); ctxErr != nil {
@@ -625,7 +625,9 @@ func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualColl
 var errRotationUnsaved = errors.New("V.PS 续期结果未保存")
 
 // accountAccess 串行化旧版共享账号的令牌读取、续期和落库；实例资源查询在锁外进行。
-func (c *Collector) accountAccess(ctx, requestCtx context.Context, key hostKey, revision collectionRevision, accountRevision string, refresh refreshTokenFunc) (string, error) {
+func (c *Collector) accountAccess(ctx, requestCtx context.Context, binding ProviderBinding, revision collectionRevision, refresh refreshTokenFunc) (string, error) {
+	key := binding.key()
+	accountRevision := binding.accountRevision
 	select {
 	case c.tokenGate <- struct{}{}:
 		defer func() { <-c.tokenGate }()
@@ -655,7 +657,7 @@ func (c *Collector) accountAccess(ctx, requestCtx context.Context, key hostKey, 
 	if err != nil {
 		return "", err
 	}
-	updated, err := c.updateRotatedToken(ctx, key.provider, accountRevision, pair.Refresh)
+	updated, err := c.updateRotatedToken(ctx, binding.AccountID, accountRevision, pair.Refresh)
 	if err != nil {
 		c.log.Warn("服务器流量续期结果未能入库", "provider", key.provider, "err", err)
 		return "", errRotationUnsaved
@@ -668,10 +670,10 @@ func (c *Collector) accountAccess(ctx, requestCtx context.Context, key hostKey, 
 	return pair.Token, nil
 }
 
-func (c *Collector) updateRotatedToken(ctx context.Context, provider Provider, revision, refresh string) (bool, error) {
+func (c *Collector) updateRotatedToken(ctx context.Context, accountID, revision, refresh string) (bool, error) {
 	commitCtx, cancel := rotationCommitContext(ctx)
 	defer cancel()
-	return c.svc.UpdateCredentialByRevision(commitCtx, provider, revision, refresh)
+	return c.svc.updateAccountCredential(commitCtx, accountID, revision, refresh)
 }
 
 func (c *Collector) cachedToken(revision string) (string, bool) {
@@ -757,7 +759,7 @@ func (c *Collector) publishHost(ctx, requestCtx context.Context, key hostKey, re
 }
 
 func (c *Collector) checkEligible(ctx context.Context, key hostKey, revision collectionRevision) error {
-	binding, _, err := c.resolveBinding(ctx, key)
+	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {
 		return discardOnIneligible(err)
 	}
@@ -767,36 +769,36 @@ func (c *Collector) checkEligible(ctx context.Context, key hostKey, revision col
 	return nil
 }
 
-func (c *Collector) resolveBinding(ctx context.Context, key hostKey) (ProviderBinding, string, error) {
+func (c *Collector) resolveBinding(ctx context.Context, key hostKey) (ProviderBinding, error) {
 	if !c.svc.SupportsProvider(key.provider) {
-		return ProviderBinding{}, "", ErrUnknownProvider
+		return ProviderBinding{}, ErrUnknownProvider
 	}
 	if !c.isRunning() {
-		return ProviderBinding{}, "", ErrCollectorUnavailable
+		return ProviderBinding{}, ErrCollectorUnavailable
 	}
 	configured, err := c.cfg.GetBoolStrict(ctx, config.KeyConfigured, false)
 	if err != nil {
-		return ProviderBinding{}, "", err
+		return ProviderBinding{}, err
 	}
 	if !configured {
-		return ProviderBinding{}, "", ErrNotReady
+		return ProviderBinding{}, ErrNotReady
 	}
 	advanced, err := c.cfg.GetBoolStrict(ctx, config.KeyAdvancedMode, false)
 	if err != nil {
-		return ProviderBinding{}, "", err
+		return ProviderBinding{}, err
 	}
 	if advanced {
-		return ProviderBinding{}, "", ErrModeUnavailable
+		return ProviderBinding{}, ErrModeUnavailable
 	}
 	settings, err := c.svc.GetSettings(ctx)
 	if err != nil {
-		return ProviderBinding{}, "", err
+		return ProviderBinding{}, err
 	}
 	binding, found := findHost(settings, key)
 	if !settings.Enabled || !found || !binding.Enabled || !binding.CredentialConfigured {
-		return ProviderBinding{}, "", ErrNotReady
+		return ProviderBinding{}, ErrNotReady
 	}
-	return binding, settings.VPSRevision, nil
+	return binding, nil
 }
 
 func findHost(settings Settings, key hostKey) (ProviderBinding, bool) {
