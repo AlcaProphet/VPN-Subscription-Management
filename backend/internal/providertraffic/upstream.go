@@ -58,6 +58,8 @@ const (
 	UpstreamAccessTokenRejected UpstreamErrorCategory = "access_token_rejected"
 	// UpstreamFailed 表示其他非成功 HTTP 或业务结果。
 	UpstreamFailed UpstreamErrorCategory = "upstream_failed"
+	// collectionRotationUnsaved 是本地未能保存已轮换凭据的受控快照状态。
+	collectionRotationUnsaved UpstreamErrorCategory = "rotation_unsaved"
 )
 
 // Message 返回 Build41 §3.3 冻结的短文案。
@@ -75,6 +77,8 @@ func (c UpstreamErrorCategory) Message() string {
 		return "服务商凭据被拒绝"
 	case UpstreamAccessTokenRejected:
 		return "服务商鉴权失败"
+	case collectionRotationUnsaved:
+		return "服务器流量采集失败"
 	default:
 		return "服务商返回错误"
 	}

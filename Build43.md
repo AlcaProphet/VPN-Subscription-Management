@@ -9,7 +9,7 @@
 | 0 | 基线复核、迁移前置核实和测试数据准备 | ☑ 已验收（2026-11-30） |
 | 1 | 平台目录和适配器归口 | ☑ 已验收（2026-11-30） |
 | 2 | 账号、主机、最新快照和前向迁移 | ☑ 已验收（2026-11-30） |
-| 3 | 账号续期、采集周期、手动任务和结果写回 | ☐ 未开始 |
+| 3 | 账号续期、采集周期、手动任务和结果写回 | ☑ 已验收（2026-11-30） |
 | 4 | 新管理接口、旧接口兼容及首页数据合同 | ☐ 未开始 |
 | 5 | 管理设置和成员首页 | ☐ 未开始 |
 | 6 | 联合回归、隔离容器升级与回退 | ☐ 未开始 |
@@ -257,6 +257,17 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 | 验证 | Go 1.26.4 的 `go build ./...`、`go vet ./...`、`go test ./...`、Step 2 五个包的 `-race -count=1` 和 `go run ./cmd/errgate` 均通过，另通过 `go test -race -count=1 ./internal/server -run ProviderTraffic`。前端 `npm run build` 与 77 项定向测试通过，Vite 报告一个超过 600 kB 的产物分块。文档链接及 `git diff --check` 通过。 |
 | 后续验收 | Step 3 接入采集链结果写回及按账号隔离调度，Step 6 进行候选容器升级及回退，Step 7 进行真实平台对账和发布验收。 |
 
+### Step 3 验收记录（2026-11-30）
+
+| 检查 | 结果 |
+| --- | --- |
+| 提交与范围 | 执行基线为 `beta` / `7a1af44b32f200ce7fbd9043e6a819c59204a785`，开始时工作树干净，交付在本地工作树。沿用现有应用的采集服务启停入口。正式设置写入、任务受理和结果查询已在服务层就绪。 |
+| 周期与首采 | 可控时钟验证默认 15 分钟、最小 5 分钟、最大 1440 分钟，拒绝 4 和 1441。改周期从提交成功重新计时，旧计时事件、同值保存和单独切换首页不增加出站请求。暂停停止计时，恢复立即安排首轮。新建主机停用，另行启用触发首采，缺凭据的迁移主机可以停用并保留账号关联。[调度回归](backend/internal/providertraffic/schedule_test.go) · [迁移主机回归](backend/internal/providertraffic/usage_test.go) |
+| V.PS 账号 | 两个合成账号并行。同账号两台主机复用有效续期，等待账号锁期间不占平台槽。一个账号续期失败、换证或移除时，另一个账号仍能查询并复用自己的 Access Token。续期密文按账号 ID 和凭据修订提交，使用独立 5 秒提交上限。重复填写其他账号当前 Refresh Token 会提示使用已有账号。人工换证只推进目标账号及其主机的修订并清除对应快照。[续期](backend/internal/providertraffic/token.go) · [双账号回归](backend/internal/providertraffic/accounts_collection_test.go) |
+| 任务与快照 | 任务按 ID、主机和受理时的编辑修订查询，覆盖排队、采集中、成功、失败和丢弃。同主机同修订的在途任务可复用，进程内保留最近 256 条终态。取消受理请求后，已受理任务继续完成。排队时发生编辑冲突、暂停恢复、切换模式或停止服务，旧任务终止。快照提交后才发布任务结果。回归覆盖首次失败、零值和完整指标、快照写入故障、失败保留旧样本、重开库读回及独立首页开关。[任务回归](backend/internal/providertraffic/task_test.go) · [快照提交](backend/internal/providertraffic/snapshot.go) |
+| 验证 | `go build ./...`、`go vet ./...`、`go test ./...`、`go test -race -count=1 ./internal/providertraffic ./internal/store ./internal/server ./internal/backup` 和 `go run ./cmd/errgate` 通过。以 `go test -race -count=10 ./internal/providertraffic -run 'TestCollector(Schedule\|Async\|VPS\|Manual\|.*Publication\|AdvancedMode\|Total\|ConfigTrigger)'` 复跑调度、手动任务、续期及修订相关回归，通过。前端 `npm run build` 和 77 项定向测试通过，Vite 报告一个超过 600 kB 的产物分块。文档链接与 `git diff --check` 通过。 |
+| 后续验收 | Step 4 接入正式版 HTTP 读写及旧接口兼容，Step 5 接入管理设置和首页，Step 6 核验隔离容器与升级回退，Step 7 验收两家真实平台和双 V.PS 账号。 |
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-11-30 | 根据 Design8、构建前研究和用户确认，建立 Step 0～7 的构建与发布验收计划。 |
@@ -264,3 +275,4 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 | v1.2 | 2026-11-30 | 用户确认 V.PS Service ID 在全平台唯一，明确 Step 2 唯一约束和跨账号重复绑定验收。 |
 | v1.3 | 2026-11-30 | Step 1 本地验收通过，记录平台目录、适配分流、请求合同和兼容性证据。 |
 | v1.4 | 2026-11-30 | Step 2 本地验收通过，记录正式迁移、账号与快照、配置覆盖、清空和备份证据。 |
+| v1.5 | 2026-11-30 | Step 3 本地验收通过，记录调度、账号续期、手动任务及快照回写。 |

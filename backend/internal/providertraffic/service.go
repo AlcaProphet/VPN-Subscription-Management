@@ -40,6 +40,7 @@ var (
 	ErrVPSAccountRequired  = errors.New("请先保存 V.PS 账号凭据")
 	ErrVPSHostsExist       = errors.New("请先解除所有 V.PS 主机绑定")
 	ErrVPSSharedCredential = errors.New("请在 V.PS 账号设置中管理共享凭据")
+	ErrDuplicateVPSToken   = errors.New("该 Refresh Token 已保存，请使用已有 V.PS 账号")
 )
 
 // CredentialInput 表示一次绑定保存请求中的凭据字段。
@@ -74,6 +75,7 @@ type ProviderBinding struct {
 	Revision             string
 	CredentialConfigured bool
 	accountRevision      string
+	Latest               *LatestSnapshot
 }
 
 // Settings 是两家固定顺序的本地设置；无功能表记录时返回默认关闭且未绑定。
@@ -158,6 +160,30 @@ func (s *Service) GetSettings(ctx context.Context) (Settings, error) {
 	return s.readSettings(ctx, s.store.DB())
 }
 
+// homeSettings 在一致的只读事务中读取基础模式资格、设置和快照。
+func (s *Service) homeSettings(ctx context.Context) (Settings, error) {
+	tx, err := s.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Settings{}, fmt.Errorf("开启流量首页读取事务失败: %w", err)
+	}
+	var settings Settings
+	available, err := s.basicModeAvailableTx(ctx, tx)
+	if err == nil && available {
+		settings, err = s.readSettings(ctx, tx)
+	}
+	if err != nil {
+		rollbackErr := tx.Rollback()
+		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+			err = errors.Join(err, rollbackErr)
+		}
+		return Settings{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Settings{}, fmt.Errorf("完成流量首页读取事务失败: %w", err)
+	}
+	return settings, nil
+}
+
 // SetEnabled 只保存总开关；正常服务的设置入口使用 Collector.SetEnabled 交接调度。
 func (s *Service) SetEnabled(ctx context.Context, enabled bool) (Settings, error) {
 	change, err := s.setEnabled(ctx, enabled)
@@ -179,10 +205,15 @@ func (s *Service) setEnabled(ctx context.Context, enabled bool) (settingsChange,
 
 // SaveSiteSettings 保存独立的采集开关、首页开关和采集周期。
 func (s *Service) SaveSiteSettings(ctx context.Context, enabled, homeEnabled bool, intervalMinutes int) (Settings, error) {
+	change, err := s.saveSiteSettings(ctx, enabled, homeEnabled, intervalMinutes)
+	return change.after, err
+}
+
+func (s *Service) saveSiteSettings(ctx context.Context, enabled, homeEnabled bool, intervalMinutes int) (settingsChange, error) {
 	if intervalMinutes < minIntervalMinutes || intervalMinutes > maxIntervalMinutes {
-		return Settings{}, ErrInvalidInterval
+		return settingsChange{}, ErrInvalidInterval
 	}
-	change, err := s.changeSettings(ctx, func(tx *sql.Tx) error {
+	return s.changeSettings(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_traffic_settings (id, enabled, home_enabled, interval_minutes)
 			VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled,
 				home_enabled = excluded.home_enabled, interval_minutes = excluded.interval_minutes`,
@@ -191,20 +222,23 @@ func (s *Service) SaveSiteSettings(ctx context.Context, enabled, homeEnabled boo
 		}
 		return nil
 	})
-	return change.after, err
 }
 
 // SaveUsageHost 保存正式版主机。新主机默认停用，旧接口保留原有保存语义。
 func (s *Service) SaveUsageHost(ctx context.Context, in SaveHostInput) (Settings, error) {
+	change, err := s.saveUsageHost(ctx, in)
+	return change.after, err
+}
+
+func (s *Service) saveUsageHost(ctx context.Context, in SaveHostInput) (settingsChange, error) {
 	if in.ID == "" {
 		definition, ok := s.catalog.lookup(in.Provider)
 		if ok && definition.CredentialScope == CredentialAccount && in.AccountID == "" {
-			return Settings{}, ErrVPSAccountRequired
+			return settingsChange{}, ErrVPSAccountRequired
 		}
 		in.Enabled = false
 	}
-	change, err := s.saveHost(ctx, in, false)
-	return change.after, err
+	return s.saveHost(ctx, in, false)
 }
 
 // SaveBinding 在单个 TxImmediate 事务内完成当前绑定读取、修订校验、凭据加密和写入。
@@ -301,10 +335,12 @@ func (s *Service) writeHost(ctx context.Context, tx *sql.Tx, in SaveHostInput, d
 		if id == "" {
 			id = legacyVPSAccountID
 		}
-		if err := checkHostAccount(ctx, tx, key, id, legacy && !in.Credential.Omitted); err != nil {
-			return err
-		}
 		targetChanged = targetChanged || id != current.AccountID
+		if targetChanged || !in.Credential.Omitted {
+			if err := checkHostAccount(ctx, tx, key, id, legacy && !in.Credential.Omitted); err != nil {
+				return err
+			}
+		}
 		accountID = id
 	}
 
@@ -326,6 +362,11 @@ func (s *Service) writeHost(ctx context.Context, tx *sql.Tx, in SaveHostInput, d
 	}
 	ciphertext := current.Ciphertext
 	if !in.Credential.Omitted {
+		if accountCredential {
+			if err := s.checkDuplicateVPSToken(ctx, tx, legacyVPSAccountID, in.Credential.Value); err != nil {
+				return err
+			}
+		}
 		encrypted, err := s.cfg.EncryptWithTx(ctx, tx, in.Credential.Value)
 		if err != nil {
 			return fmt.Errorf("加密服务商凭据失败: %w", err)
@@ -408,6 +449,9 @@ func (s *Service) saveVPSAccount(ctx context.Context, revision, credential strin
 		if credential == "" {
 			return deleteVPSAccount(ctx, tx, legacyVPSAccountID)
 		}
+		if err := s.checkDuplicateVPSToken(ctx, tx, legacyVPSAccountID, credential); err != nil {
+			return err
+		}
 		ciphertext, err := s.cfg.EncryptWithTx(ctx, tx, credential)
 		if err != nil {
 			return fmt.Errorf("加密 V.PS 账号凭据失败: %w", err)
@@ -419,11 +463,7 @@ func (s *Service) saveVPSAccount(ctx context.Context, revision, credential strin
 		if err := writeLegacyVPSAccount(ctx, tx, ciphertext, next); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE provider_traffic_hosts SET revision = lower(hex(randomblob(16))),
-			edit_revision = lower(hex(randomblob(16))) WHERE account_id = ?`, legacyVPSAccountID); err != nil {
-			return fmt.Errorf("更新 V.PS 主机修订失败: %w", err)
-		}
-		return nil
+		return reviseAccountHosts(ctx, tx, legacyVPSAccountID)
 	})
 }
 
@@ -456,30 +496,6 @@ func (s *Service) changeSettings(ctx context.Context, write func(*sql.Tx) error)
 		return settingsChange{}, err
 	}
 	return change, nil
-}
-
-// withPublicationSettings 让最终复核及结果发布与设置、模式、导入和清空写入串行。
-// 回调仅处理内存，不发网络请求，也不经连接池读取数据库。
-func (s *Service) withPublicationSettings(ctx context.Context, publish func(Settings) error) error {
-	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
-		available, err := s.basicModeAvailableTx(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if !available {
-			return ErrDiscarded
-		}
-		settings, err := s.readSettings(ctx, tx)
-		if err != nil {
-			return err
-		}
-		return publish(settings)
-	})
-	// 上下文取消时 database/sql 可能已先回滚，使提交返回 ErrTxDone。
-	if ctx.Err() != nil && errors.Is(err, sql.ErrTxDone) {
-		return ctx.Err()
-	}
-	return err
 }
 
 func (s *Service) basicModeAvailableTx(ctx context.Context, tx *sql.Tx) (bool, error) {
@@ -599,6 +615,17 @@ func (s *Service) loadCredential(ctx context.Context, key hostKey, revision stri
 			FROM provider_traffic_hosts WHERE id = ? AND provider = ? AND revision = ?`,
 			key.id, key.provider, revision).Scan(&ciphertext)
 	}
+	return s.decryptCredential(ctx, ciphertext, err)
+}
+
+func (s *Service) loadAccountCredential(ctx context.Context, id, revision string) (string, error) {
+	var ciphertext string
+	err := s.store.DB().QueryRowContext(ctx, `SELECT credential_ciphertext FROM provider_traffic_accounts
+		WHERE id = ? AND credential_revision = ?`, id, revision).Scan(&ciphertext)
+	return s.decryptCredential(ctx, ciphertext, err)
+}
+
+func (s *Service) decryptCredential(ctx context.Context, ciphertext string, err error) (string, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotBound
 	}
@@ -621,6 +648,29 @@ type rowQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// readCollectionBinding 按主机 ID 复核两级开关和关联账号，不加载其他主机或凭据密文。
+func readCollectionBinding(ctx context.Context, q rowQuerier, key hostKey) (ProviderBinding, error) {
+	binding := ProviderBinding{ID: key.id, Provider: key.provider, Enabled: true, CredentialConfigured: true}
+	var accountID, accountRevision sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT h.instance_id, h.name, h.half_remaining, h.revision, h.edit_revision,
+		h.account_id, a.credential_revision
+		FROM provider_traffic_hosts h JOIN provider_traffic_settings s ON s.id = h.settings_id
+		LEFT JOIN provider_traffic_accounts a ON a.id = h.account_id
+		WHERE h.id = ? AND h.provider = ? AND h.enabled = 1 AND s.enabled = 1
+			AND (h.account_id IS NULL OR a.credential_revision IS NOT NULL)`, key.id, key.provider).Scan(
+		&binding.InstanceID, &binding.Name, &binding.HalfRemaining, &binding.Revision, &binding.EditRevision,
+		&accountID, &accountRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ProviderBinding{}, ErrNotReady
+	}
+	if err != nil {
+		return ProviderBinding{}, fmt.Errorf("读取采集主机失败: %w", err)
+	}
+	binding.AccountID = accountID.String
+	binding.accountRevision = accountRevision.String
+	return binding, nil
+}
+
 func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, error) {
 	settings := Settings{
 		IntervalMinutes: defaultIntervalMinutes,
@@ -631,10 +681,12 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 	legacy := make(map[Provider]ProviderBinding, len(s.catalog))
 	rows, err := q.QueryContext(ctx, `SELECT s.enabled, s.home_enabled, COALESCE(s.interval_minutes, ?),
 		legacy.credential_revision, h.id, h.provider, h.instance_id, h.name, h.enabled,
-		h.half_remaining, h.revision, h.edit_revision, h.account_id, a.credential_revision
+		h.half_remaining, h.revision, h.edit_revision, h.account_id, a.credential_revision,
+		l.attempted_at, l.error_category, l.sampled_at, l.remaining, l.used, l.total, l.unit
 		FROM provider_traffic_settings s LEFT JOIN provider_traffic_hosts h ON h.settings_id = s.id
 		LEFT JOIN provider_traffic_accounts a ON a.id = h.account_id
 		LEFT JOIN provider_traffic_accounts legacy ON legacy.id = ?
+		LEFT JOIN provider_traffic_latest l ON l.host_id = h.id AND l.binding_revision = h.revision
 		WHERE s.id = 1 ORDER BY h.rowid`, defaultIntervalMinutes, legacyVPSAccountID)
 	if err != nil {
 		return Settings{}, fmt.Errorf("读取服务器剩余流量设置失败: %w", err)
@@ -643,9 +695,11 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 	for rows.Next() {
 		var legacyRevision, id, provider, instance, name, revision, editRevision, accountID, accountRevision sql.NullString
 		var hostEnabled, half sql.NullBool
+		var latest snapshotRow
 		if err := rows.Scan(&settings.Enabled, &settings.HomeEnabled, &settings.IntervalMinutes,
 			&legacyRevision, &id, &provider, &instance, &name, &hostEnabled, &half, &revision,
-			&editRevision, &accountID, &accountRevision); err != nil {
+			&editRevision, &accountID, &accountRevision, &latest.attemptedAt, &latest.category, &latest.sampledAt,
+			&latest.remaining, &latest.used, &latest.total, &latest.unit); err != nil {
 			return Settings{}, fmt.Errorf("读取服务器剩余流量主机失败: %w", err)
 		}
 		settings.VPSRevision = legacyRevision.String
@@ -662,6 +716,7 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 			Revision: revision.String, EditRevision: editRevision.String,
 			CredentialConfigured: definition.CredentialScope == CredentialHost || accountRevision.Valid,
 			accountRevision:      accountRevision.String,
+			Latest:               latest.snapshot(),
 		}
 		hosts[binding.Provider] = append(hosts[binding.Provider], binding)
 		if binding.ID == string(binding.Provider) {

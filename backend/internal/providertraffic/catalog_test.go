@@ -121,10 +121,16 @@ func TestProviderCatalogAdditionalHostAdapter(t *testing.T) {
 	if _, err := c.SetEnabled(ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	var result *Result
 	waitForCondition(t, 5*time.Second, func() bool {
-		return c.ResultForBinding(binding) != nil
+		settings, err := c.svc.GetSettings(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current, _ := findHost(settings, binding.key())
+		result = c.ResultForBinding(current)
+		return result != nil
 	}, "采集测试平台主机")
-	result := c.ResultForBinding(binding)
 	assertOK(t, *result, 24, UnitGiB)
 	if result.Provider != provider || calls.Load() != 1 {
 		t.Fatalf("测试平台应仅采集一次，实际 %s / %d", result.Provider, calls.Load())

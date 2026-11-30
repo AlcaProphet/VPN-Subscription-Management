@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -318,6 +319,10 @@ func TestCreateBackupPreservesProviderTrafficBinding(t *testing.T) {
 		&providertraffic.TrafficSample{Remaining: 0, Unit: providertraffic.UnitGB}, ""); err != nil {
 		t.Fatal(err)
 	}
+	sourceSettings, err := trafficSvc.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var buf bytes.Buffer
 	if err := NewService(st, dataDir, lg).CreateBackup(ctx, &buf); err != nil {
@@ -367,7 +372,7 @@ func TestCreateBackupPreservesProviderTrafficBinding(t *testing.T) {
 	restored := providertraffic.NewService(snapSt, config.NewService(snapSt, lg), lg)
 	restoredSettings, err := restored.GetSettings(ctx)
 	if err != nil || !restoredSettings.HomeEnabled || restoredSettings.IntervalMinutes != 90 ||
-		len(restoredSettings.Hosts) != 2 || restoredSettings.Hosts[1] != vps {
+		!reflect.DeepEqual(restoredSettings.Hosts, sourceSettings.Hosts) {
 		t.Fatalf("备份恢复后的正式版设置或 V.PS 账号关系异常: %v", err)
 	}
 	_, _, restoredCredential, err := restored.LoadCredential(ctx, providertraffic.ProviderVPS)

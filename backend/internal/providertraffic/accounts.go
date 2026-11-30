@@ -9,6 +9,8 @@ import (
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"vpn-sub/internal/config"
 )
 
 const legacyVPSAccountID = "vps-legacy"
@@ -45,25 +47,33 @@ func (s *Service) VPSAccounts(ctx context.Context) ([]VPSAccount, error) {
 
 // CreateVPSAccountWithHost 在一次写事务中保存账号和首台停用主机。
 func (s *Service) CreateVPSAccountWithHost(ctx context.Context, name, credential string, in SaveHostInput) (Settings, error) {
+	change, err := s.createVPSAccountWithHost(ctx, name, credential, in)
+	return change.after, err
+}
+
+func (s *Service) createVPSAccountWithHost(ctx context.Context, name, credential string, in SaveHostInput) (settingsChange, error) {
 	name = strings.TrimSpace(name)
 	if !validDisplayName(name) {
-		return Settings{}, ErrInvalidAccountName
+		return settingsChange{}, ErrInvalidAccountName
 	}
 	if strings.TrimSpace(credential) == "" {
-		return Settings{}, ErrInvalidCredential
+		return settingsChange{}, ErrInvalidCredential
 	}
 	if in.ID != "" || in.Revision != nil || in.AccountID != "" {
-		return Settings{}, ErrRevisionConflict
+		return settingsChange{}, ErrRevisionConflict
 	}
 	in.Provider = ProviderVPS
 	in.Enabled = false
 	in.Credential = CredentialInput{Omitted: true}
 	definition, err := s.validateHostInput(&in, false)
 	if err != nil {
-		return Settings{}, err
+		return settingsChange{}, err
 	}
-	change, err := s.changeSettings(ctx, func(tx *sql.Tx) error {
+	return s.changeSettings(ctx, func(tx *sql.Tx) error {
 		if err := ensureSettingsRow(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.checkDuplicateVPSToken(ctx, tx, "", credential); err != nil {
 			return err
 		}
 		accountID, err := generateRevision()
@@ -86,27 +96,121 @@ func (s *Service) CreateVPSAccountWithHost(ctx context.Context, name, credential
 		in.AccountID = accountID
 		return s.writeHost(ctx, tx, in, definition, false)
 	})
-	return change.after, err
 }
 
 // DeleteVPSAccount 按编辑修订删除未被主机引用的账号。
 func (s *Service) DeleteVPSAccount(ctx context.Context, id, editRevision string) error {
-	_, err := s.changeSettings(ctx, func(tx *sql.Tx) error {
-		var current string
-		err := tx.QueryRowContext(ctx, `SELECT edit_revision FROM provider_traffic_accounts
-			WHERE id = ? AND provider = ?`, id, ProviderVPS).Scan(&current)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrRevisionConflict
-		}
-		if err != nil {
-			return fmt.Errorf("读取 V.PS 账号编辑修订失败: %w", err)
-		}
-		if current != editRevision {
-			return ErrRevisionConflict
+	_, err := s.deleteVPSAccount(ctx, id, editRevision)
+	return err
+}
+
+func (s *Service) deleteVPSAccount(ctx context.Context, id, editRevision string) (settingsChange, error) {
+	return s.changeSettings(ctx, func(tx *sql.Tx) error {
+		if _, err := readVPSAccountForEdit(ctx, tx, id, editRevision); err != nil {
+			return err
 		}
 		return deleteVPSAccount(ctx, tx, id)
 	})
-	return err
+}
+
+func readVPSAccountForEdit(ctx context.Context, tx *sql.Tx, id, editRevision string) (string, error) {
+	var name, current string
+	err := tx.QueryRowContext(ctx, `SELECT name, edit_revision FROM provider_traffic_accounts
+		WHERE id = ? AND provider = ?`, id, ProviderVPS).Scan(&name, &current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrRevisionConflict
+	}
+	if err != nil {
+		return "", fmt.Errorf("读取 V.PS 账号编辑修订失败: %w", err)
+	}
+	if current != editRevision {
+		return "", ErrRevisionConflict
+	}
+	return name, nil
+}
+
+func (s *Service) updateVPSAccount(ctx context.Context, id, editRevision, name string, credential CredentialInput) (settingsChange, error) {
+	name = strings.TrimSpace(name)
+	if !validDisplayName(name) {
+		return settingsChange{}, ErrInvalidAccountName
+	}
+	if err := validateCredentialInput(credential); err != nil {
+		return settingsChange{}, err
+	}
+	return s.changeSettings(ctx, func(tx *sql.Tx) error {
+		currentName, err := readVPSAccountForEdit(ctx, tx, id, editRevision)
+		if err != nil {
+			return err
+		}
+		if credential.Omitted && currentName == name {
+			return nil
+		}
+		revision, err := s.newRevision()
+		if err != nil {
+			return fmt.Errorf("生成 V.PS 账号修订失败: %w", err)
+		}
+		if credential.Omitted {
+			if _, err := tx.ExecContext(ctx, `UPDATE provider_traffic_accounts SET name = ?, edit_revision = ? WHERE id = ?`,
+				name, revision, id); err != nil {
+				return fmt.Errorf("修改 V.PS 账号名称失败: %w", err)
+			}
+			return nil
+		}
+		if err := s.checkDuplicateVPSToken(ctx, tx, id, credential.Value); err != nil {
+			return err
+		}
+		ciphertext, err := s.cfg.EncryptWithTx(ctx, tx, credential.Value)
+		if err != nil {
+			return fmt.Errorf("加密 V.PS 账号凭据失败: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE provider_traffic_accounts
+			SET name = ?, credential_ciphertext = ?, credential_revision = ?, edit_revision = ? WHERE id = ?`,
+			name, ciphertext, revision, revision, id); err != nil {
+			return fmt.Errorf("修改 V.PS 账号凭据失败: %w", err)
+		}
+		return reviseAccountHosts(ctx, tx, id)
+	})
+}
+
+func reviseAccountHosts(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE provider_traffic_hosts SET revision = lower(hex(randomblob(16))),
+		edit_revision = lower(hex(randomblob(16))) WHERE account_id = ?`, id); err != nil {
+		return fmt.Errorf("更新 V.PS 主机修订失败: %w", err)
+	}
+	return nil
+}
+
+// checkDuplicateVPSToken 在账号写事务内比较当前密文解出的值，无需额外保存凭据指纹。
+func (s *Service) checkDuplicateVPSToken(ctx context.Context, tx *sql.Tx, accountID, credential string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT credential_ciphertext FROM provider_traffic_accounts
+		WHERE provider = ? AND id <> ? AND credential_ciphertext IS NOT NULL`, ProviderVPS, accountID)
+	if err != nil {
+		return fmt.Errorf("查询现有 V.PS 凭据失败: %w", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return rows.Err()
+	}
+	key, err := s.cfg.GetSigningKeyTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for {
+		var ciphertext string
+		if err := rows.Scan(&ciphertext); err != nil {
+			return fmt.Errorf("读取现有 V.PS 凭据失败: %w", err)
+		}
+		plain, err := config.Decrypt(ciphertext, key)
+		if err != nil {
+			return fmt.Errorf("解密现有 V.PS 凭据失败: %w", err)
+		}
+		if string(plain) == credential {
+			return ErrDuplicateVPSToken
+		}
+		if !rows.Next() {
+			return rows.Err()
+		}
+	}
 }
 
 func checkHostAccount(ctx context.Context, tx *sql.Tx, key hostKey, accountID string, replaceLegacyCredential bool) error {

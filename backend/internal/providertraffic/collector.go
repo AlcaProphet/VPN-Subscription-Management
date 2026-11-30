@@ -10,16 +10,7 @@ import (
 	"vpn-sub/internal/config"
 )
 
-const (
-	// collectionInterval 是正常服务下的固定采集周期。
-	collectionInterval = 15 * time.Minute
-	// messageCollectionFailed 是续期结果未能入库时对外的受控短文案。
-	messageCollectionFailed = "服务器流量采集失败"
-	// hintRotationUnsaved 是续期结果未能入库时的安全操作提示。
-	hintRotationUnsaved = "续期结果未保存，可能需要重新绑定"
-)
-
-// ResultStatus 是采集结果状态；waiting 不写入结果槽，由读取时生成。
+// ResultStatus 是最近一次采集尝试的兼容状态；waiting 由读取时生成。
 type ResultStatus string
 
 const (
@@ -79,10 +70,11 @@ type collectorProvider struct {
 }
 
 type providerState struct {
-	busy    bool
-	pending bool
-	result  *Result
-	removed bool
+	busy       bool
+	pending    bool
+	removed    bool
+	generation uint64
+	task       *manualCollection
 }
 
 type chainOutcome struct {
@@ -94,20 +86,29 @@ type manualCollection struct {
 	requestCtx context.Context
 	revision   collectionRevision
 	outcome    chan chainOutcome
+	task       *CollectionTask
+	generation uint64
 }
 
 // collectionRevision 固定绑定身份；手动请求还固定发起时看到的编辑修订。
 type collectionRevision struct {
-	binding string
-	edit    string
+	binding   string
+	edit      string
+	accountID string
+	account   string
+}
+
+func revisionFor(binding ProviderBinding) collectionRevision {
+	return collectionRevision{binding: binding.Revision, accountID: binding.AccountID, account: binding.accountRevision}
 }
 
 func (r collectionRevision) matches(binding ProviderBinding) bool {
-	return binding.Revision == r.binding && (r.edit == "" || binding.EditRevision == r.edit)
+	return binding.Revision == r.binding && binding.AccountID == r.accountID && binding.accountRevision == r.account &&
+		(r.edit == "" || binding.EditRevision == r.edit)
 }
 
 // Collector 是基础模式服务器剩余流量的独立采集服务。
-// 启动首轮、固定周期、配置提交后触发和手动触发都复用同一条采集入口；
+// 启动首轮、站点周期、配置提交后触发和手动触发都复用同一条采集入口；
 // 每台主机最多一条在途请求链，各平台独立限并发。
 type Collector struct {
 	svc *Service
@@ -119,17 +120,21 @@ type Collector struct {
 
 	// settingsMu 串行化本模块设置提交和调度交接。
 	settingsMu sync.Mutex
+	deadline   time.Time
+	wake       chan struct{}
+	newTimer   func(time.Duration) (<-chan time.Time, func())
 
-	mu        sync.Mutex
-	running   bool
-	stopped   bool
-	root      context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	stopOnce  sync.Once
-	state     map[hostKey]*providerState
-	token     cachedAccessToken
-	tokenGate chan struct{}
+	mu             sync.Mutex
+	running        bool
+	stopped        bool
+	root           context.Context
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	stopOnce       sync.Once
+	state          map[hostKey]*providerState
+	accounts       map[string]*accountSession
+	tasks          map[string]*CollectionTask
+	completedTasks []string
 
 	// testCycle/testOnCycle 仅供包内测试注入可控周期与观察点；生产为零值。
 	testCycle   chan time.Time
@@ -152,11 +157,14 @@ func NewCollector(svc *Service, cfg *config.Service, lg *slog.Logger) *Collector
 		providers: providers,
 		now:       time.Now,
 		state:     make(map[hostKey]*providerState),
-		tokenGate: make(chan struct{}, 1),
+		wake:      make(chan struct{}, 1),
+		newTimer:  collectionTimer,
+		accounts:  make(map[string]*accountSession),
+		tasks:     make(map[string]*CollectionTask),
 	}
 }
 
-// Start 启动首轮采集与固定周期循环。重复启动为空操作；停止后不可重新启动。
+// Start 启动首轮采集与站点周期循环。重复启动为空操作；停止后不可重新启动。
 // ctx 应为正常服务的运行上下文，服务停止时应已取消或由 Stop 取消。
 func (c *Collector) Start(ctx context.Context) error {
 	c.mu.Lock()
@@ -204,6 +212,37 @@ func (c *Collector) SetEnabled(ctx context.Context, enabled bool) (Settings, err
 	return c.applySettingsChange(func() (settingsChange, error) { return c.svc.setEnabled(ctx, enabled) })
 }
 
+// SaveSiteSettings 提交站点开关和周期，并在必要时重新计时。
+func (c *Collector) SaveSiteSettings(ctx context.Context, enabled, homeEnabled bool, intervalMinutes int) (Settings, error) {
+	return c.applySettingsChange(func() (settingsChange, error) {
+		return c.svc.saveSiteSettings(ctx, enabled, homeEnabled, intervalMinutes)
+	})
+}
+
+// SaveUsageHost 保存正式版主机；新建停用主机，启用时交接首采。
+func (c *Collector) SaveUsageHost(ctx context.Context, in SaveHostInput) (Settings, error) {
+	return c.applySettingsChange(func() (settingsChange, error) { return c.svc.saveUsageHost(ctx, in) })
+}
+
+// CreateVPSAccountWithHost 在同一事务保存 V.PS 账号和首台停用主机。
+func (c *Collector) CreateVPSAccountWithHost(ctx context.Context, name, credential string, in SaveHostInput) (Settings, error) {
+	return c.applySettingsChange(func() (settingsChange, error) {
+		return c.svc.createVPSAccountWithHost(ctx, name, credential, in)
+	})
+}
+
+// UpdateVPSAccount 保存账号名称或凭据，换证后安排该账号已启用主机的采集。
+func (c *Collector) UpdateVPSAccount(ctx context.Context, id, editRevision, name string, credential CredentialInput) (Settings, error) {
+	return c.applySettingsChange(func() (settingsChange, error) {
+		return c.svc.updateVPSAccount(ctx, id, editRevision, name, credential)
+	})
+}
+
+// DeleteVPSAccount 按编辑修订删除没有关联主机的账号。
+func (c *Collector) DeleteVPSAccount(ctx context.Context, id, editRevision string) (Settings, error) {
+	return c.applySettingsChange(func() (settingsChange, error) { return c.svc.deleteVPSAccount(ctx, id, editRevision) })
+}
+
 // SaveBinding 保存单家绑定，提交后按本次实际变更安排采集。
 func (c *Collector) SaveBinding(ctx context.Context, in SaveBindingInput) (Settings, error) {
 	return c.applySettingsChange(func() (settingsChange, error) { return c.svc.saveBinding(ctx, in) })
@@ -242,6 +281,14 @@ func (c *Collector) applySettingsChange(save func() (settingsChange, error)) (Se
 	if err != nil {
 		return Settings{}, err
 	}
+	if change.before.Enabled != change.after.Enabled ||
+		(change.after.Enabled && change.before.IntervalMinutes != change.after.IntervalMinutes) {
+		c.setDeadline(change.after)
+		select {
+		case c.wake <- struct{}{}:
+		default:
+		}
+	}
 	c.syncStates(change.after)
 	if !change.after.Enabled {
 		return change.after, nil
@@ -249,7 +296,8 @@ func (c *Collector) applySettingsChange(save func() (settingsChange, error)) (Se
 	before := hostBindings(change.before)
 	for _, current := range change.after.Hosts {
 		previous := before[current.key()]
-		if current.Enabled && (!change.before.Enabled || !previous.Enabled || previous.Revision != current.Revision) {
+		if current.Enabled && current.CredentialConfigured &&
+			(!change.before.Enabled || !previous.Enabled || previous.Revision != current.Revision) {
 			c.trigger(current.key(), triggerConfig)
 		}
 	}
@@ -271,7 +319,6 @@ func (c *Collector) syncStates(settings Settings) {
 	for key, state := range c.state {
 		binding, exists := bindings[key]
 		if !exists {
-			state.pending = false
 			state.removed = true
 			if !state.busy {
 				delete(c.state, key)
@@ -279,13 +326,12 @@ func (c *Collector) syncStates(settings Settings) {
 		} else {
 			state.removed = false
 		}
-		if state.result != nil && state.result.revision != binding.Revision {
-			state.result = nil
+		if !settings.Enabled || !binding.Enabled {
+			state.pending = false
+			state.generation++
 		}
 	}
-	if c.token.revision != settings.VPSRevision {
-		c.token = cachedAccessToken{}
-	}
+	c.syncAccountSessions(settings)
 }
 
 // ManualRefresh 对旧版平台绑定按编辑修订同步采集，上游失败仍通过 Result 返回。
@@ -326,9 +372,10 @@ func (c *Collector) manualRefresh(ctx context.Context, key hostKey, revision str
 
 	manual := &manualCollection{
 		requestCtx: ctx,
-		revision:   collectionRevision{binding: binding.Revision, edit: revision},
+		revision:   revisionFor(binding),
 		outcome:    make(chan chainOutcome, 1),
 	}
+	manual.revision.edit = revision
 	if err := c.startHostChain(chainCtx, key, triggerManual, manual); err != nil {
 		return Result{}, err
 	}
@@ -349,21 +396,7 @@ func (c *Collector) manualRefresh(ctx context.Context, key hostKey, revision str
 // Results 返回首页可展示的本地结果；按实时基础模式、Setup、总开关与单家开关过滤。
 // 无匹配结果的已启用绑定生成 waiting；本方法从不触发上游请求。
 func (c *Collector) Results(ctx context.Context) ([]Result, error) {
-	configured, err := c.cfg.GetBoolStrict(ctx, config.KeyConfigured, false)
-	if err != nil {
-		return nil, err
-	}
-	if !configured {
-		return []Result{}, nil
-	}
-	advanced, err := c.cfg.GetBoolStrict(ctx, config.KeyAdvancedMode, false)
-	if err != nil {
-		return nil, err
-	}
-	if advanced {
-		return []Result{}, nil
-	}
-	settings, err := c.svc.GetSettings(ctx)
+	settings, err := c.svc.homeSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -388,28 +421,44 @@ func (c *Collector) Results(ctx context.Context) ([]Result, error) {
 
 // ResultForRevision 返回旧版绑定的最近结果，供兼容调用方读取。
 func (c *Collector) ResultForRevision(provider Provider, revision string) *Result {
-	return c.resultForKey(legacyKey(provider), revision)
+	if revision == "" {
+		return nil
+	}
+	snapshot, err := c.svc.latestSnapshot(context.Background(), legacyKey(provider).id, revision)
+	if err != nil {
+		c.log.Warn("读取服务器流量快照失败", "provider", provider, "err", err)
+		return nil
+	}
+	return resultFromSnapshot(ProviderBinding{Provider: provider, Revision: revision, Latest: snapshot})
 }
 
 // ResultForBinding 以当前主机设置显示原始样本的余量。
 func (c *Collector) ResultForBinding(binding ProviderBinding) *Result {
-	result := c.resultForKey(binding.key(), binding.Revision)
-	if result == nil {
+	return resultFromSnapshot(binding)
+}
+
+func resultFromSnapshot(binding ProviderBinding) *Result {
+	snapshot := binding.Latest
+	if snapshot == nil {
 		return nil
 	}
-	display := projectResult(binding, *result)
+	display := resultForAttempt(binding, snapshot.SampledAt, snapshot.Sample, snapshot.ErrorCategory)
 	return &display
 }
 
-func (c *Collector) resultForKey(key hostKey, revision string) *Result {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	state := c.state[key]
-	if state == nil || state.result == nil || state.result.revision != revision {
-		return nil
+func resultForAttempt(binding ProviderBinding, at time.Time, sample *TrafficSample, category UpstreamErrorCategory) Result {
+	result := Result{revision: binding.Revision}
+	if category != "" {
+		result.Status = ResultError
+		result.Message = category.Message()
+		result.Hint = hintFor(category)
+	} else {
+		result.Status = ResultOK
+		result.Remaining = sample.Remaining
+		result.Unit = sample.Unit
+		result.SampledAt = at
 	}
-	result := *state.result
-	return &result
+	return projectResult(binding, result)
 }
 
 func projectResult(binding ProviderBinding, result Result) Result {
@@ -423,26 +472,39 @@ func projectResult(binding ProviderBinding, result Result) Result {
 	return result
 }
 
+func collectionTimer(delay time.Duration) (<-chan time.Time, func()) {
+	timer := time.NewTimer(delay)
+	return timer.C, func() { timer.Stop() }
+}
+
+// setDeadline 更新已提交的采集计划，调用方持有 settingsMu。
+func (c *Collector) setDeadline(settings Settings) {
+	c.deadline = time.Time{}
+	if settings.Enabled {
+		c.deadline = c.now().Add(time.Duration(settings.IntervalMinutes) * time.Minute)
+	}
+}
+
 func (c *Collector) loop(ctx context.Context) {
 	defer c.wg.Done()
 	c.runCycle(ctx, triggerStartup)
-
-	var ticker *time.Ticker
-	var ticks <-chan time.Time
-	if c.testCycle != nil {
-		ticks = c.testCycle
-	} else {
-		ticker = time.NewTicker(collectionInterval)
-		ticks = ticker.C
-	}
-	if ticker != nil {
-		defer ticker.Stop()
-	}
 	for {
+		c.settingsMu.Lock()
+		deadline := c.deadline
+		c.settingsMu.Unlock()
+		var next <-chan time.Time = c.testCycle
+		stopTimer := func() {}
+		if next == nil && !deadline.IsZero() {
+			next, stopTimer = c.newTimer(deadline.Sub(c.now()))
+		}
 		select {
 		case <-ctx.Done():
+			stopTimer()
 			return
-		case <-ticks:
+		case <-c.wake:
+			stopTimer()
+		case <-next:
+			stopTimer()
 			c.runCycle(ctx, triggerCycle)
 		}
 	}
@@ -450,14 +512,20 @@ func (c *Collector) loop(ctx context.Context) {
 
 func (c *Collector) runCycle(ctx context.Context, source triggerSource) {
 	c.settingsMu.Lock()
+	if source == triggerCycle && c.testCycle == nil && (c.deadline.IsZero() || c.now().Before(c.deadline)) {
+		c.settingsMu.Unlock()
+		return
+	}
 	settings, err := c.svc.GetSettings(ctx)
 	if err != nil {
 		c.log.Warn("读取流量采集设置失败", "err", err)
+		c.deadline = c.now().Add(defaultIntervalMinutes * time.Minute)
 	} else {
+		c.setDeadline(settings)
 		c.syncStates(settings)
 		if settings.Enabled {
 			for _, binding := range settings.Hosts {
-				if binding.Enabled {
+				if binding.Enabled && binding.CredentialConfigured {
 					c.trigger(binding.key(), source)
 				}
 			}
@@ -480,85 +548,86 @@ func (c *Collector) startHostChain(chainCtx context.Context, key hostKey, source
 		return ErrUnknownProvider
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.stopped {
-		c.mu.Unlock()
 		return ErrCollectorStopped
 	}
 	if !c.running || c.root == nil || c.root.Err() != nil {
-		c.mu.Unlock()
 		return ErrCollectorUnavailable
 	}
-	state := c.state[key]
-	if state == nil {
-		state = &providerState{}
-		c.state[key] = state
-	}
+	state := c.stateFor(key)
 	if state.removed {
-		c.mu.Unlock()
 		return ErrNotReady
 	}
 	if state.busy {
 		if source == triggerConfig {
 			state.pending = true
-			c.mu.Unlock()
 			return nil
 		}
-		c.mu.Unlock()
 		return ErrCollectorBusy
 	}
 	if chainCtx == nil {
 		chainCtx = c.root
 	}
-	state.busy = true
-	c.wg.Add(1)
-	c.mu.Unlock()
-
-	go c.runChain(chainCtx, key, source, manual)
+	c.launchChain(chainCtx, key, source, manual, state)
 	return nil
 }
 
-func (c *Collector) runChain(ctx context.Context, key hostKey, source triggerSource, manual *manualCollection) {
+func (c *Collector) stateFor(key hostKey) *providerState {
+	state := c.state[key]
+	if state == nil {
+		state = &providerState{}
+		c.state[key] = state
+	}
+	return state
+}
+
+// launchChain 在持有 mu 时为主机登记工作，再启动采集链。
+func (c *Collector) launchChain(ctx context.Context, key hostKey, source triggerSource, manual *manualCollection, state *providerState) {
+	state.busy = true
+	c.wg.Add(1)
+	go c.runChain(ctx, key, source, manual, state.generation)
+}
+
+func (c *Collector) runChain(ctx context.Context, key hostKey, source triggerSource, manual *manualCollection, generation uint64) {
 	defer c.wg.Done()
-	result, err := c.collect(ctx, key, manual)
-	if err != nil && source != triggerManual && !expectedChainError(err) {
+	result, err := c.collect(ctx, key, manual, generation)
+	if err != nil && (manual == nil || manual.task != nil) && !expectedChainError(err) {
 		c.log.Warn("服务器流量采集失败", "provider", key.provider, "trigger", string(source), "err", err)
 	}
-	c.finishChain(key)
-	if manual != nil {
+	c.finishChain(key, manual, result, err)
+	if manual != nil && manual.outcome != nil {
 		manual.outcome <- chainOutcome{result: result, err: err}
 	}
 }
 
-func (c *Collector) finishChain(key hostKey) {
+func (c *Collector) finishChain(key hostKey, manual *manualCollection, result Result, err error) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	state := c.state[key]
 	state.busy = false
-	if state.removed {
-		delete(c.state, key)
+	if manual != nil && manual.task != nil {
+		c.completeTask(manual, result, err)
+		state.task = nil
 	}
-	var root context.Context
-	if state.pending && !state.removed && c.running && !c.stopped {
+	canRun := !state.removed && c.running && c.root.Err() == nil
+	if next := state.task; next != nil {
+		if canRun && state.generation == next.generation {
+			c.launchChain(c.root, key, triggerManual, next, state)
+			return
+		}
+		c.completeTask(next, Result{}, ErrDiscarded)
+		state.task = nil
+	}
+	if state.pending && canRun {
 		state.pending = false
-		state.busy = true
-		c.wg.Add(1)
-		root = c.root
+		c.launchChain(c.root, key, triggerConfig, nil, state)
+		return
 	}
-	c.mu.Unlock()
-
-	if root != nil {
-		go c.runChain(root, key, triggerConfig, nil)
-	}
+	delete(c.state, key)
 }
 
-func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualCollection) (Result, error) {
-	adapter := c.providers[key.provider]
-	slots := adapter.slots
-	select {
-	case slots <- struct{}{}:
-		defer func() { <-slots }()
-	case <-ctx.Done():
-		return Result{}, ctx.Err()
-	}
+func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualCollection, generation uint64) (Result, error) {
 	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {
 		if manual != nil {
@@ -566,7 +635,7 @@ func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualColl
 		}
 		return Result{}, err
 	}
-	revision := collectionRevision{binding: binding.Revision}
+	revision := revisionFor(binding)
 	var requestCtx context.Context
 	if manual != nil {
 		requestCtx = manual.requestCtx
@@ -575,195 +644,119 @@ func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualColl
 			return Result{}, ErrDiscarded
 		}
 	}
-	if err := chainContextError(ctx, requestCtx); err != nil {
-		return Result{}, err
+	check := func() error {
+		return c.checkOutbound(ctx, requestCtx, key, revision, manual, generation)
+	}
+
+	adapter := c.providers[key.provider]
+	var credential string
+	var resourceSlot func()
+	if adapter.refresh == nil {
+		credential, err = c.svc.loadCredential(ctx, key, binding.Revision)
+	} else {
+		credential, resourceSlot, err = c.accountAccess(ctx, binding, adapter, check)
 	}
 
 	var sample TrafficSample
-	var credential string
-	if adapter.refresh == nil {
-		credential, err = c.svc.loadCredential(ctx, key, binding.Revision)
-		if err != nil {
-			return Result{}, discardOnIneligible(err)
-		}
-	} else {
-		credential, err = c.accountAccess(ctx, requestCtx, binding, revision, adapter.refresh)
-	}
 	if err == nil {
-		if err := c.checkEligible(ctx, key, revision); err != nil {
-			return Result{}, err
-		}
-		if err := chainContextError(ctx, requestCtx); err != nil {
-			return Result{}, err
-		}
-		sample, err = adapter.fetcher.FetchRemaining(ctx, binding.InstanceID, credential)
+		sample, err = adapter.fetch(ctx, binding.InstanceID, credential, resourceSlot, check)
 		var upstream *UpstreamError
 		if adapter.refresh != nil && errors.As(err, &upstream) && upstream.Category == UpstreamAccessTokenRejected {
-			c.clearToken(binding.accountRevision, credential)
+			c.clearToken(binding.AccountID, binding.accountRevision, credential)
 		}
 	}
 	if ctxErr := chainContextError(ctx, requestCtx); ctxErr != nil {
 		return Result{}, ctxErr
 	}
 
-	var result Result
-	switch {
-	case err == nil:
-		result = Result{Status: ResultOK, Remaining: sample.Remaining, Unit: sample.Unit, SampledAt: c.now().UTC()}
-	case errors.Is(err, errRotationUnsaved):
-		result = Result{Status: ResultError, Message: messageCollectionFailed, Hint: hintRotationUnsaved}
-	default:
-		var ok bool
-		result, ok = upstreamErrorResult(key.provider, binding.Revision, err)
-		if !ok {
-			return Result{}, discardOnIneligible(err)
+	attemptedAt := c.now().UTC()
+	if err == nil {
+		return c.publishHost(ctx, requestCtx, key, revision, generation, attemptedAt, &sample, "")
+	}
+	var upstream *UpstreamError
+	if errors.As(err, &upstream) {
+		return c.publishHost(ctx, requestCtx, key, revision, generation, attemptedAt, nil, upstream.Category)
+	}
+	return Result{}, discardOnIneligible(err)
+}
+
+func (adapter *collectorProvider) fetch(ctx context.Context, instance, credential string, reserved func(), check func() error) (TrafficSample, error) {
+	if reserved != nil {
+		defer reserved()
+		if err := ctx.Err(); err != nil {
+			return TrafficSample{}, err
 		}
+		return adapter.fetcher.FetchRemaining(ctx, instance, credential)
 	}
-	return c.publishHost(ctx, requestCtx, key, revision, result)
+	release, err := adapter.reserve(ctx)
+	if err != nil {
+		return TrafficSample{}, err
+	}
+	defer release()
+	if err := check(); err != nil {
+		return TrafficSample{}, err
+	}
+	return adapter.fetcher.FetchRemaining(ctx, instance, credential)
 }
 
-var errRotationUnsaved = errors.New("V.PS 续期结果未保存")
-
-// accountAccess 串行化旧版共享账号的令牌读取、续期和落库；实例资源查询在锁外进行。
-func (c *Collector) accountAccess(ctx, requestCtx context.Context, binding ProviderBinding, revision collectionRevision, refresh refreshTokenFunc) (string, error) {
-	key := binding.key()
-	accountRevision := binding.accountRevision
+func (adapter *collectorProvider) reserve(ctx context.Context) (func(), error) {
 	select {
-	case c.tokenGate <- struct{}{}:
-		defer func() { <-c.tokenGate }()
+	case adapter.slots <- struct{}{}:
+		return func() { <-adapter.slots }, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	if err := c.checkEligible(ctx, key, revision); err != nil {
-		return "", err
-	}
-	if err := chainContextError(ctx, requestCtx); err != nil {
-		return "", err
-	}
-	if access, ok := c.cachedToken(accountRevision); ok {
-		return access, nil
-	}
-	refreshToken, err := c.svc.loadCredential(ctx, key, accountRevision)
-	if err != nil {
-		return "", err
-	}
-	if err := c.checkEligible(ctx, key, revision); err != nil {
-		return "", err
-	}
-	if err := chainContextError(ctx, requestCtx); err != nil {
-		return "", err
-	}
-	pair, err := refresh(ctx, refreshToken)
-	if err != nil {
-		return "", err
-	}
-	updated, err := c.updateRotatedToken(ctx, binding.AccountID, accountRevision, pair.Refresh)
-	if err != nil {
-		c.log.Warn("服务器流量续期结果未能入库", "provider", key.provider, "err", err)
-		return "", errRotationUnsaved
-	}
-	if !updated {
-		return "", ErrDiscarded
-	}
-	// 续期结果归账号所有；调用方仍需复核主机资格和取消状态后才能查询资源。
-	c.cacheToken(accountRevision, pair.Token)
-	return pair.Token, nil
-}
-
-func (c *Collector) updateRotatedToken(ctx context.Context, accountID, revision, refresh string) (bool, error) {
-	commitCtx, cancel := rotationCommitContext(ctx)
-	defer cancel()
-	return c.svc.updateAccountCredential(commitCtx, accountID, revision, refresh)
-}
-
-func (c *Collector) cachedToken(revision string) (string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	cached := c.token
-	if cached.revision == "" {
-		return "", false
-	}
-	if cached.revision != revision || !c.now().Before(cached.expiresAt) {
-		c.token = cachedAccessToken{}
-		return "", false
-	}
-	return cached.token, true
-}
-
-func (c *Collector) cacheToken(revision, token string) {
-	expiresAt, ok := accessTokenExpiry(token)
-	if !ok {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if existing := c.token; existing.revision != "" && existing.revision != revision {
-		return
-	}
-	c.token = cachedAccessToken{revision: revision, token: token, expiresAt: expiresAt}
-}
-
-func (c *Collector) clearToken(revision, token string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token.revision == revision && c.token.token == token {
-		c.token = cachedAccessToken{}
+		return nil, ctx.Err()
 	}
 }
 
-// publishHost 在提交期间持有结果锁，事务失败时恢复先前样本。
-func (c *Collector) publishHost(ctx, requestCtx context.Context, key hostKey, revision collectionRevision, result Result) (Result, error) {
-	var previous *Result
-	var state *providerState
-	var display Result
+// publishHost 将快照提交与服务停止串行化，提交成功后才返回结果。
+func (c *Collector) publishHost(ctx, requestCtx context.Context, key hostKey, revision collectionRevision,
+	generation uint64, at time.Time, sample *TrafficSample, category UpstreamErrorCategory) (Result, error) {
+	locked := false
 	defer func() {
-		if state != nil {
+		if locked {
 			c.mu.Unlock()
 		}
 	}()
-	err := c.svc.withPublicationSettings(ctx, func(settings Settings) error {
-		binding, found := findHost(settings, key)
-		if !settings.Enabled || !found || !binding.Enabled || !revision.matches(binding) {
-			return ErrDiscarded
-		}
-		if err := chainContextError(ctx, requestCtx); err != nil {
-			return err
-		}
+	binding, err := c.svc.commitCollection(ctx, key, revision, at, sample, category, func() error {
 		c.mu.Lock()
-		if c.stopped || !c.running {
-			c.mu.Unlock()
-			return ErrCollectorUnavailable
-		}
-		if err := chainContextError(ctx, requestCtx); err != nil {
-			c.mu.Unlock()
-			return err
-		}
-		state = c.state[key]
-		if state == nil {
-			state = &providerState{}
-			c.state[key] = state
-		}
-		previous = state.result
-		result.revision = revision.binding
-		state.result = &result
-		display = projectResult(binding, result)
-		return nil
+		locked = true
+		return c.checkChain(ctx, requestCtx, key, generation)
 	})
 	if err != nil {
-		if state != nil {
-			state.result = previous
-		}
 		return Result{}, err
 	}
-	return display, nil
+	return resultForAttempt(binding, at, sample, category), nil
 }
 
-func (c *Collector) checkEligible(ctx context.Context, key hostKey, revision collectionRevision) error {
+func (c *Collector) checkOutbound(ctx, requestCtx context.Context, key hostKey, revision collectionRevision,
+	manual *manualCollection, generation uint64) error {
 	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {
 		return discardOnIneligible(err)
 	}
 	if !revision.matches(binding) {
+		return ErrDiscarded
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkChain(ctx, requestCtx, key, generation); err != nil {
+		return err
+	}
+	if manual != nil && manual.task != nil {
+		manual.task.Status = TaskRunning
+	}
+	return nil
+}
+
+// checkChain 在持有 mu 时检查生命周期以及采集链是否跨过停用或暂停。
+func (c *Collector) checkChain(ctx, requestCtx context.Context, key hostKey, generation uint64) error {
+	if err := chainContextError(ctx, requestCtx); err != nil {
+		return err
+	}
+	if !c.running || c.root.Err() != nil {
+		return ErrCollectorUnavailable
+	}
+	if state := c.state[key]; state != nil && state.generation != generation {
 		return ErrDiscarded
 	}
 	return nil
@@ -790,24 +783,7 @@ func (c *Collector) resolveBinding(ctx context.Context, key hostKey) (ProviderBi
 	if advanced {
 		return ProviderBinding{}, ErrModeUnavailable
 	}
-	settings, err := c.svc.GetSettings(ctx)
-	if err != nil {
-		return ProviderBinding{}, err
-	}
-	binding, found := findHost(settings, key)
-	if !settings.Enabled || !found || !binding.Enabled || !binding.CredentialConfigured {
-		return ProviderBinding{}, ErrNotReady
-	}
-	return binding, nil
-}
-
-func findHost(settings Settings, key hostKey) (ProviderBinding, bool) {
-	for _, binding := range settings.Hosts {
-		if binding.key() == key {
-			return binding, true
-		}
-	}
-	return ProviderBinding{}, false
+	return readCollectionBinding(ctx, c.svc.store.DB(), key)
 }
 
 func (c *Collector) isRunning() bool {
@@ -821,20 +797,6 @@ func discardOnIneligible(err error) error {
 		return ErrDiscarded
 	}
 	return err
-}
-
-func upstreamErrorResult(provider Provider, revision string, err error) (Result, bool) {
-	var upstream *UpstreamError
-	if !errors.As(err, &upstream) {
-		return Result{}, false
-	}
-	return Result{
-		Provider: provider,
-		Status:   ResultError,
-		Message:  upstream.Category.Message(),
-		Hint:     hintFor(upstream.Category),
-		revision: revision,
-	}, true
 }
 
 func hintFor(category UpstreamErrorCategory) string {
@@ -851,6 +813,8 @@ func hintFor(category UpstreamErrorCategory) string {
 		return "请重新填写对应凭据"
 	case UpstreamAccessTokenRejected:
 		return "已作废 Access Token，下轮将重新续期"
+	case collectionRotationUnsaved:
+		return "续期结果未保存，可能需要重新绑定"
 	default:
 		return "请稍后重试"
 	}

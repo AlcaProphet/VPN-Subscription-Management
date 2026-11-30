@@ -114,6 +114,29 @@ func TestUsageSettingsAndAccountBindings(t *testing.T) {
 	}
 }
 
+func TestCollectorCanDisableMigratedHostWithoutAccountCredential(t *testing.T) {
+	h := newCollectorHarness(t)
+	ctx := context.Background()
+	host := h.saveBinding(t, ProviderVPS, true, "2001", "synthetic-vps").Hosts[0]
+	if _, err := h.st.DB().ExecContext(ctx, `UPDATE provider_traffic_accounts
+		SET credential_ciphertext = NULL, credential_revision = NULL WHERE id = ?`, host.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	h.setTotal(t, true)
+	h.start(t)
+	h.waitCycle(t)
+	_, err := h.c.SubmitHostRefresh(ctx, host.Provider, host.ID, host.EditRevision)
+	mustErrIs(t, err, ErrNotReady)
+	settings, err := h.c.SaveUsageHost(ctx, SaveHostInput{Provider: host.Provider, ID: host.ID, Name: host.Name,
+		InstanceID: host.InstanceID, Revision: &host.EditRevision, Credential: CredentialInput{Omitted: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := settings.Hosts[0]; got.Enabled || got.CredentialConfigured || got.AccountID != host.AccountID {
+		t.Fatalf("迁移主机应可停用并保留待补凭据的账号关联: %+v", got)
+	}
+}
+
 func TestLatestSnapshotPreservesZeroAndLastSuccess(t *testing.T) {
 	st, cfg, svc := newTestTraffic(t)
 	ctx := context.Background()

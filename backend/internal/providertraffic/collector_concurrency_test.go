@@ -383,7 +383,7 @@ func TestCollectorStopNoPublishAndCannotRestart(t *testing.T) {
 	}
 }
 
-func TestCollectorRestartLosesMemory(t *testing.T) {
+func TestCollectorRestartReadsSnapshotAndRenewsAccessToken(t *testing.T) {
 	h := newCollectorHarness(t)
 	h.setConfigured(t, true)
 	h.saveBinding(t, ProviderKiwiVM, true, "1001", "synthetic-kiwivm-key")
@@ -442,15 +442,15 @@ func TestCollectorRestartLosesMemory(t *testing.T) {
 		},
 	})
 
-	if result := c2.ResultForRevision(ProviderKiwiVM, first.revision); result != nil {
-		t.Fatalf("新进程不应持有旧结果: %+v", result)
+	if result := c2.ResultForRevision(ProviderKiwiVM, first.revision); result == nil || !result.SampledAt.Equal(first.SampledAt) {
+		t.Fatalf("启动前应能读回复用的快照: %+v", result)
 	}
 	waiting, err := c2.Results(context.Background())
 	if err != nil {
 		t.Fatalf("新进程读取首页失败: %v", err)
 	}
-	if len(waiting) != 2 || waiting[0].Status != ResultWaiting || waiting[1].Status != ResultWaiting {
-		t.Fatalf("重启后应回到待采集: %+v", waiting)
+	if len(waiting) != 2 || waiting[0].Status != ResultOK || waiting[1].Status != ResultOK {
+		t.Fatalf("重启首采前应显示已提交的快照: %+v", waiting)
 	}
 
 	if err := c2.Start(context.Background()); err != nil {
@@ -476,10 +476,6 @@ func TestCollectorRestartLosesMemory(t *testing.T) {
 	}
 	if refreshInput != "synthetic-rotated-refresh" {
 		t.Fatalf("重启应使用库内已轮换的 Refresh Token，实际 %q", refreshInput)
-	}
-	current := h.mustCurrent(t, ProviderKiwiVM)
-	if !current.SampledAt.Equal(first.SampledAt) {
-		t.Fatalf("停止后内存结果应保留原采集时间: got=%v want=%v", current.SampledAt, first.SampledAt)
 	}
 	c2Result := c2.ResultForRevision(ProviderKiwiVM, first.revision)
 	if c2Result == nil {

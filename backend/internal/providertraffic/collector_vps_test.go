@@ -23,7 +23,7 @@ func TestCollectorVPSTokenExpiresDuringEligibilityRead(t *testing.T) {
 	expiry := h.clock.Now().Add(time.Minute)
 	oldAccess := syntheticJWTValue(t, map[string]any{"exp": expiry.Unix()})
 	newAccess := syntheticJWTValue(t, map[string]any{"exp": expiry.Add(time.Hour).Unix()})
-	h.c.cacheToken(settings.VPSRevision, oldAccess)
+	h.c.cacheToken(binding.AccountID, settings.VPSRevision, oldAccess)
 
 	var refreshes, queries atomic.Int32
 	setTestVPSFetcher(h.c, &fakeVPS{
@@ -62,11 +62,13 @@ func TestCollectorVPSTokenExpiresDuringEligibilityRead(t *testing.T) {
 			}
 		}()
 		waitCount := db.Stats().WaitCount
+		revision := revisionFor(binding)
+		revision.edit = binding.EditRevision
 		go func() {
 			result, err := h.c.collect(ctx, legacyKey(ProviderVPS), &manualCollection{
 				requestCtx: ctx,
-				revision:   collectionRevision{binding: binding.Revision, edit: binding.EditRevision},
-			})
+				revision:   revision,
+			}, 0)
 			out <- manualOutcome{result: result, err: err}
 		}()
 		waitForCondition(t, 5*time.Second, func() bool { return db.Stats().WaitCount > waitCount }, "出站资格复核等待数据库连接")

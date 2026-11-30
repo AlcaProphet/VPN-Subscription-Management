@@ -35,6 +35,15 @@ func bindingFromSettings(settings Settings, provider Provider) (struct{ revision
 	return struct{ revision string }{binding.Revision}, found
 }
 
+func findHost(settings Settings, key hostKey) (ProviderBinding, bool) {
+	for _, binding := range settings.Hosts {
+		if binding.key() == key {
+			return binding, true
+		}
+	}
+	return ProviderBinding{}, false
+}
+
 func (c *testClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -390,7 +399,7 @@ func (f *fakeVPS) FetchRemaining(ctx context.Context, instanceID, accessToken st
 	return f.fetch(ctx, instanceID, accessToken)
 }
 
-func TestCollectorStartupAndFixedCycle(t *testing.T) {
+func TestCollectorStartupAndPeriodicCollection(t *testing.T) {
 	h := newCollectorHarness(t)
 	h.setConfigured(t, true)
 	h.saveBinding(t, ProviderKiwiVM, true, "1001", "synthetic-kiwivm-key")

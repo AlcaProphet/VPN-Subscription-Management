@@ -9,7 +9,15 @@ import (
 )
 
 func publishLegacy(c *Collector, ctx, requestCtx context.Context, provider Provider, revision string, result Result) error {
-	_, err := c.publishHost(ctx, requestCtx, legacyKey(provider), collectionRevision{binding: revision}, result)
+	var sample *TrafficSample
+	var category UpstreamErrorCategory
+	if result.Status == ResultOK {
+		sample = &TrafficSample{Remaining: result.Remaining, Unit: result.Unit}
+	} else {
+		category = UpstreamFailed
+	}
+	_, err := c.publishHost(ctx, requestCtx, legacyKey(provider), collectionRevision{binding: revision},
+		0, c.now().UTC(), sample, category)
 	return err
 }
 
