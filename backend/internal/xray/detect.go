@@ -377,7 +377,7 @@ func cloneDetectedValue(value any) any {
 func extractInboundProtocolParams(out map[string]any, inst any) {
 	switch cfg := inst.(type) {
 	case *vlessinbound.Config:
-		for _, u := range cfg.GetClients() {
+		for _, u := range cfg.GetUsers() {
 			if u.GetAccount() == nil {
 				continue
 			}

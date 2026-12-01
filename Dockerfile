@@ -19,8 +19,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/server 
 # ============ 阶段三：最小运行时 ============
 FROM alpine:3.24
 
-# 显式安装 CA 证书；安装脚本/trigger 会更新证书存储
-RUN apk add --no-cache ca-certificates su-exec \
+# 安装当前 Alpine 分支的运行时安全补丁并更新 CA 证书存储。
+RUN apk upgrade --no-cache \
+ && apk add --no-cache ca-certificates su-exec \
  && test -s /etc/ssl/certs/ca-certificates.crt
 
 # 入口准备数据目录后降权，业务进程始终以非 root 用户运行。

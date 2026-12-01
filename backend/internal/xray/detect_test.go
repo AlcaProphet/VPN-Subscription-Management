@@ -11,7 +11,7 @@ import (
 )
 
 func TestBuildProtocolJSONExtractsFlowAndCipher(t *testing.T) {
-	vlessCfg := &vlessinbound.Config{Clients: []*protocol.User{{
+	vlessCfg := &vlessinbound.Config{Users: []*protocol.User{{
 		Email:   "a@b.c",
 		Account: serial.ToTypedMessage(&vless.Account{Id: "uuid", Flow: "xtls-rprx-vision", Encryption: "none"}),
 	}}}

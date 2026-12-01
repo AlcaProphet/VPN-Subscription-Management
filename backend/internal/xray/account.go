@@ -76,11 +76,14 @@ func accountOf(uuid, proxySecret string, node NodeView) (proto.Message, error) {
 	}
 }
 
+// 旧版 Xray 将 Shadowsocks NONE 定义为 9，保留发送给旧实例的协议值。
+const legacyShadowsocksCipherNone shadowsocks.CipherType = 9
+
 // cipherTypeOf 将节点 protocol_json 中记录的 cipher 字符串映射为 shadowsocks.CipherType。
 func cipherTypeOf(cipher string) (shadowsocks.CipherType, error) {
 	switch strings.ToLower(strings.TrimSpace(cipher)) {
 	case "", "auto", "none":
-		return shadowsocks.CipherType_NONE, nil
+		return legacyShadowsocksCipherNone, nil
 	case "chacha20-ietf-poly1305", "chacha20-poly1305":
 		return shadowsocks.CipherType_CHACHA20_POLY1305, nil
 	case "xchacha20-ietf-poly1305", "xchacha20-poly1305":

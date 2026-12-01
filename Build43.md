@@ -377,6 +377,12 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 - 后端 `go build ./...`、`go vet ./...`、`go test ./...` 和前端 `npm run build`、`npm test` 通过。前端 53 个测试文件、502 项测试通过。使用同一候选镜像在临时空卷完成 Chrome 921、1103 和 390 px 验收，覆盖空状态、Bandwagon 保存、V.PS 两条绑定路径及四个选择器。三条合成绑定保存后均为停用，未发起云平台采集。截图与验证脚本位于本机 `~/Library/Caches/vpn-sub-build43/ui-feedback.9r6lOnfX/`。
 - 本地 `vpn-b43-s7-single` 已使用 `vpn-sub:build43-ui-local` 重建。镜像 ID 为 `sha256:0aa09cb1ae951708a857613d19f4fef3ae21b4e3a9bd6f38f59dea3ee96c7524`。沿用原数据卷与 `127.0.0.1:18437`，`/health` 和设置页响应正常，业务进程仍以 `10001:10001` 运行。SQLite 完整性、外键检查及重建前后的流量数据对比均通过，保留两条已停用的 Bandwagon 绑定。
 
+### Step 7 候选镜像依赖修复（2026-12-01）
+
+- `beta` 的首次远端构建在依赖审计阶段发现 `cross-spawn` 严重漏洞。前端锁定版本升级为 `7.1.2`，全依赖 `npm audit --audit-level=high` 通过，生产依赖审计为 0 项。`@vue/test-utils` 的格式化依赖链仍有 4 项中危告警，当前范围内的更新试验未清除告警，继续由待办跟踪。前端构建与 53 个文件的 502 项测试通过。[首次构建](https://github.com/AlcaProphet/VPN-Subscription-Management/actions/runs/46605515901) · [安全公告](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) · [待办](TODOLIST.md)
+- 后端最低 Go 版本调整为 `1.26.11`，更新 `brotli`、`compress`、`quic-go`、`x/net`、`x/crypto`、gRPC 和 Xray 模块至修复版本。适配更新后的 VLESS 用户列表字段，保留旧 Xray 实例的 Shadowsocks 枚举编码。`go build`、`go vet`、`go test` 和 `errgate` 通过，`govulncheck` 对 `linux/amd64`、`CGO_ENABLED=0` 的服务入口复扫为 0 项。SQLite 驱动继续使用已验收的版本，其内嵌 SQLite `3.53.3` 的后续升级需复核迁移与备份回退。[Xray 公告](https://pkg.go.dev/vuln/GO-2026-6651) · [SQLite 上游公告](https://www.sqlite.org/cves.html)
+- Alpine 生产阶段安装 `3.24` 分支的系统补丁，隔离容器确认 OpenSSL `3.5.9-r2`、zlib `1.4-r0` 和 CA 文件可用。现有六个 Actions 主版本指向各自最新稳定版本。候选构建使用 `v4.1.8-beta.1`，Step 7 的真实平台发布验收继续待完成。[Alpine 安全数据库](https://secdb.alpinelinux.org/v3.24/main.json)
+
 ### 变更记录
 
 | 版本 | 日期 | 说明 |
@@ -395,3 +401,4 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 | v1.11 | 2026-12-01 | 启动 Step 7 单主机验收，记录真实出网预检及工程复验结果。 |
 | v1.12 | 2026-12-01 | 记录搬瓦工真实折半和同卷重启复采、V.PS 已有人工测试及 UI 反馈，保留双账号发布验收待办。 |
 | v1.13 | 2026-12-01 | 修复主机绑定界面反馈，完成 Chrome 验收并保留原数据卷重建本地测试容器。 |
+| v1.14 | 2026-12-01 | 修复候选构建依赖审计阻塞，复核 Go、Alpine 和 Actions，记录候选标签及本地验证。 |

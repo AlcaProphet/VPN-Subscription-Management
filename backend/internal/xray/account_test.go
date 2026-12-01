@@ -86,7 +86,7 @@ func TestBuildUserShadowsocksCipherMapping(t *testing.T) {
 		"chacha20-ietf-poly1305": shadowsocks.CipherType_CHACHA20_POLY1305,
 		"aes-256-gcm":            shadowsocks.CipherType_AES_256_GCM,
 		"aes-128-gcm":            shadowsocks.CipherType_AES_128_GCM,
-		"none":                   shadowsocks.CipherType_NONE,
+		"none":                   9,
 	}
 	for cipher, want := range cases {
 		u, err := BuildUser(4, "uuid", "proxy-secret", NodeView{Protocol: "shadowsocks", Cipher: cipher})
