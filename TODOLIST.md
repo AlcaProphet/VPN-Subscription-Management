@@ -15,20 +15,21 @@
 
 ## 独立跟踪与后续范围
 
-### P0 配置导出完整性（独立专项）
+### P0 整站备份与恢复（独立专项）
 
-- [ ] 以 R31-01 为入口，确认 `signing_key` 编码、旧库读取兼容和已损坏导出文件的处理方案。方案确认后，以真实随机密钥在隔离环境核验 `Export → Import → 解密`、不同密文类型及失败路径。[ExportRelated1.md](ExportRelated1.md)
+- [ ] 按 Design9 实施手动与定时整站备份、可选密码加密和 Setup 恢复。在隔离环境核验基础模式兼容、原签名密钥与业务密文、用户与文件完整性、快照暂停范围、定时保留、失败回滚与后台接管，完成后关闭 R31-01。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md)
 
 ### 其他独立跟踪与后续范围
 
 - [ ] 跟踪 `@vue/test-utils → js-beautify` 开发依赖链的 4 项 moderate，待上游兼容版本发布后重查。[Issue20.md R34-02](docs/reports/Issue/Issue20.md#r34-02-follow-redirects-新公告阻断候选发布)
-- Xray R26-07 人工核验与独立 Xray outbound 见 Xray 专项。整站加密迁移候选及现有配置导入后续复验见导出专项。[XrayRelated1.md](XrayRelated1.md) · [ExportRelated1.md](ExportRelated1.md)
+- Xray R26-07 人工核验与独立 Xray outbound 见 Xray 专项。[XrayRelated1.md](XrayRelated1.md)
 - 通用客户端兼容候选保留 SS 2022 完整密钥／URI／客户端兼容、手动 VMess REALITY 及 AmneziaWG，待分别确认是否启动。[Design4 §8.4](docs/reports/Design/Design4.md#84-ss-2022-与插件编码的设计含义) · [Design4 §12.4 VMess](docs/reports/Design/Design4.md#vmess) · [Build32 §3.3](docs/reports/Build/Build32.md#33-已确认边界amneziawg-不纳入)
 - 目标检查结果的逐条诊断定位保留为独立交互候选。保存校验的字段定位已由 R33-07 验收。[Design4 §3.3](docs/reports/Design/Design4.md#33-独立开关区) · [Issue19.md](docs/reports/Issue/Issue19.md)
 - 数据库外历史兼容清理待另行确认启动。第三期安全审查由独立计划跟踪。[Build31.md](docs/reports/Build/Build31.md) · [SecurityScanPlan1.md](SecurityScanPlan1.md)
 
 ## 变更记录
 
+- 2026-12-01 重启导出专项，按 Design9 跟进手动与定时整站备份、基础模式兼容与 Setup 恢复。
 - 2026-11-24 归档 Design4 和 Design5。节点编辑器的通用候选由本清单保留，Xray 和整站迁移后续工作见对应专项。
 - 2026-11-24 将 2026-09-17 用户确认通过的 PT-B28-01～PT-B28-06 同步至 [Design5 §7.6](docs/reports/Design/Design5.md#76-实施状态2026-09-15)，并修复与 [Issue18.md](docs/reports/Issue/Issue18.md) 的归档链接。
 - 2026-11-13 完成 v4.1.4 发布复核并归档 Issue19／Issue20，移除已完成的发布待办，将配置导出 P0 和中危开发依赖移入独立跟踪。
