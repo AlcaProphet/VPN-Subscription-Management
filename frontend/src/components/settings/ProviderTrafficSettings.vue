@@ -45,7 +45,7 @@ type HostRow = EditRow<ProviderTrafficHost, HostDraft> & {
   provider: string
   submitting: boolean
   task?: ProviderTrafficTask
-  taskMessage: string
+  taskReadFailed: boolean
 }
 type AccountRow = EditRow<ProviderTrafficAccount, ReturnType<typeof accountDraft>> & { provider: string }
 
@@ -134,14 +134,14 @@ function applySettings(data: ProviderTrafficSettings, submitted = '') {
     if (!row) {
       hosts[item.id] = {
         saved: item, provider: item.provider, revision: item.revision, draft: hostDraft(item),
-        error: '', submitting: false, taskMessage: '',
+        error: '', submitting: false, taskReadFailed: false,
       }
       continue
     }
     const reset = submitted === 'host-' + item.id || !hostDirty(row)
     if (row.saved?.revision !== item.revision || !data.enabled || !item.enabled) {
       row.task = undefined
-      row.taskMessage = ''
+      row.taskReadFailed = false
     }
     row.saved = item
     if (reset && (submitted === 'host-' + item.id || row.revision !== item.revision)) useLatestHost(item.id, row)
@@ -152,7 +152,7 @@ function applySettings(data: ProviderTrafficSettings, submitted = '') {
     else {
       row.saved = null
       row.task = undefined
-      row.taskMessage = ''
+      row.taskReadFailed = false
     }
   }
 
@@ -195,27 +195,30 @@ function scheduleRead(delay: number) {
 }
 
 async function updateTask(row: HostRow, task: ProviderTrafficTask, signal: AbortSignal) {
+  const host = row.saved
+  if (!host) return
   try {
     const result = await getProviderTrafficTask(task, signal)
     if (signal.aborted || row.task !== task || row.saved?.revision !== result.revision
       || result.id !== task.id || result.host_id !== task.host_id || result.provider !== task.provider) return
 
-    row.taskMessage = ''
+    row.taskReadFailed = false
     if (result.status === 'queued' || result.status === 'running') {
       row.task = result
       return
     }
     // 终态后的同轮设置读取使用已提交的快照，避免旧任务覆盖更新的采集结果。
     row.task = undefined
-    if (result.status === 'failed') row.taskMessage = result.result?.hint || result.result?.message || '本次采集失败'
-    if (result.status === 'discarded') row.taskMessage = '本轮采集结果已丢弃'
+    if (result.status === 'failed') Notify.error(`「${host.name}」手动采集：${result.result?.message || '采集失败'}`)
+    if (result.status === 'discarded') Notify.warning(`「${host.name}」本次采集结果已丢弃`)
   } catch (err) {
     if (signal.aborted || row.task !== task) return
     if (err instanceof ApiError && err.status === 404) {
       row.task = undefined
-      row.taskMessage = '采集任务已失效，已重新读取主机状态'
+      row.taskReadFailed = false
+      Notify.warning(`「${host.name}」的采集任务已失效`)
     } else {
-      row.taskMessage = '采集任务状态读取失败，正在重试'
+      row.taskReadFailed = true
     }
   }
 }
@@ -260,7 +263,7 @@ watch(() => system.status?.advanced_mode, (advanced, previous) => {
     confirmation.value = undefined
     for (const row of Object.values(hosts)) {
       row.task = undefined
-      row.taskMessage = ''
+      row.taskReadFailed = false
     }
   } else if (previous === true) {
     checkingAvailability.value = true
@@ -429,7 +432,7 @@ async function refresh(row: HostRow) {
   const current = () => active && available.value && settings.value?.enabled && row.saved?.enabled
     && row.saved.revision === saved.revision && hosts[saved.id] === row
   row.error = ''
-  row.taskMessage = ''
+  row.taskReadFailed = false
   row.submitting = true
   try {
     const task = await refreshProviderTrafficHost(saved.provider, saved.id, saved.revision)
@@ -581,7 +584,8 @@ async function refresh(row: HostRow) {
             <span v-if="row.saved.attempted_at" class="text-xs text-text-secondary">
               最近尝试 {{ dayjs(row.saved.attempted_at).format('YYYY-MM-DD HH:mm:ss') }}
             </span>
-            <span v-if="row.taskMessage || row.saved.result?.hint" class="text-xs text-text-secondary">{{ row.taskMessage || row.saved.result?.hint }}</span>
+            <span v-if="row.saved.result?.hint" class="text-xs text-text-secondary">{{ row.saved.result.hint }}</span>
+            <span v-if="row.taskReadFailed" class="text-xs text-text-secondary">采集任务状态读取失败，正在重试</span>
           </div>
           <Alert v-if="row.error" type="error" show-icon :message="row.error" />
         </div>

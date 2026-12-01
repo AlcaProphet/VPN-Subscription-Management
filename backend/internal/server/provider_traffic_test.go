@@ -751,11 +751,13 @@ func TestProviderTrafficTasksAndHomeSnapshots(t *testing.T) {
 	for _, path := range []string{
 		refreshPath + "/" + queued.ID + "?revision=stale-revision",
 		strings.Replace(refreshPath, "/kiwivm/", "/vps/", 1) + "/" + queued.ID + "?revision=" + queued.Revision,
+		strings.Replace(refreshPath, "/kiwivm/", "/unknown/", 1) + "/" + queued.ID + "?revision=" + queued.Revision,
 		strings.Replace(refreshPath, host.ID, "other-host", 1) + "/" + queued.ID + "?revision=" + queued.Revision,
 		refreshPath + "/other-task?revision=" + queued.Revision,
 	} {
-		checkTrafficResponse(t, profileReq(t, srv, http.MethodGet, path, admin, nil), http.StatusNotFound, "")
+		checkTrafficResponse(t, profileReq(t, srv, http.MethodGet, path, admin, nil), http.StatusNotFound, "未找到该采集任务")
 	}
+	checkTrafficResponse(t, profileReq(t, srv, http.MethodGet, refreshPath+"/"+queued.ID, admin, nil), http.StatusBadRequest, "参数校验失败")
 	first <- providerTrafficUpstreamReply{http.StatusOK, `{"error":0,"plan_monthly_data":4294967296,"data_counter":0,"monthly_data_multiplier":1}`}
 	second := nextUpstream()
 	readTask(queued, providertraffic.TaskRunning)

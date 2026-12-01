@@ -129,15 +129,12 @@ func (h *ProviderTrafficHandler) refreshHost(c *gin.Context) {
 }
 
 func (h *ProviderTrafficHandler) hostRefreshTask(c *gin.Context) {
-	provider, ok := h.provider(c)
-	if !ok {
-		return
-	}
 	revision := c.Query("revision")
 	if strings.TrimSpace(revision) == "" {
 		Fail(c, http.StatusBadRequest, "参数校验失败")
 		return
 	}
+	provider := providertraffic.Provider(c.Param("provider"))
 	task, err := h.collector.HostRefreshTask(provider, c.Param("host"), revision, c.Param("task"))
 	if err != nil {
 		failProviderTraffic(c, err)

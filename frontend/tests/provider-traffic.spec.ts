@@ -6,7 +6,12 @@ import * as api from '@/api/providerTraffic'
 import ProviderTrafficCard from '@/components/ProviderTrafficCard.vue'
 import ProviderTrafficSettings from '@/components/settings/ProviderTrafficSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import { Notify } from '@/components/Notify'
 import { useSystemStore } from '@/stores/system'
+
+vi.mock('@/components/Notify', () => ({
+  Notify: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+}))
 
 vi.mock('@/api/providerTraffic', async (original) => {
   const actual = await original<typeof api>()
@@ -259,21 +264,23 @@ describe('管理端云服务商流量', () => {
     expect(changes?.[changes.length - 1]).toEqual([true])
   })
 
-  it('手动任务排队、采集、失败期间保持其他表单可编辑，并展示上次成功和诊断', async () => {
+  it('手动任务失败后，主机诊断随同一修订的后续失败和成功更新，其他草稿保留', async () => {
     const initial = settings({ enabled: true, hosts: [host, vpsHost], accounts: [account] })
     const wrapper = await openSettings(initial)
     const [row, other] = wrapper.findAll('.provider-traffic-row')
     const submit = deferred<api.ProviderTrafficTask>()
     vi.mocked(api.refreshProviderTrafficHost).mockReturnValue(submit.promise)
     const hint = '核对合成凭据'
+    const rejection = { status: 'error' as const, message: '服务商拒绝凭据', hint }
+    const failedHost = { ...host, status: 'error' as const, attempted_at: sampledAt, result: rejection }
     vi.mocked(api.getProviderTrafficTask)
       .mockResolvedValueOnce(task)
       .mockResolvedValueOnce({ ...task, status: 'running' })
       .mockImplementationOnce(async () => {
         vi.mocked(api.getProviderTrafficSettings).mockResolvedValue({
-          ...initial, hosts: [{ ...host, status: 'error', attempted_at: sampledAt, result: { status: 'error', message: '服务商拒绝凭据', hint } }, vpsHost],
+          ...initial, hosts: [failedHost, vpsHost],
         })
-        return { ...task, status: 'failed', result: { status: 'error', hint } }
+        return { ...task, status: 'failed', result: rejection }
       })
 
     await button(row, '立即采集').trigger('click')
@@ -297,12 +304,63 @@ describe('管理端云服务商流量', () => {
     expect(row.text()).toContain(hint)
     expect(row.text()).toContain('最近尝试')
     expect(row.get('time').attributes('datetime')).toBe(sampledAt)
+
+    const latestHint = '请核对部署出网'
+    const newerFailure = { ...failedHost, result: { status: 'error' as const, message: '服务商暂不可用', hint: latestHint } }
+    vi.mocked(api.getProviderTrafficSettings).mockResolvedValue({ ...initial, hosts: [newerFailure, vpsHost] })
+    await tick(1_500)
+    expect(row.text()).toContain(latestHint)
+    expect(row.text()).not.toContain(hint)
+    expect(row.get('time').attributes('datetime')).toBe(sampledAt)
+
+    const newest = { ...sample, remaining: 4, sampled_at: '2026-12-01T02:15:00Z' }
+    vi.mocked(api.getProviderTrafficSettings).mockResolvedValue({
+      ...initial, hosts: [{ ...host, latest_success: newest, attempted_at: newest.sampled_at }, vpsHost],
+    })
+    await tick(15_000)
+    expect(row.text()).toContain('4.00 GiB')
+    expect(row.text()).not.toContain('更新失败')
+    expect(row.text()).not.toContain(hint)
+    expect(row.text()).not.toContain(latestHint)
+    expect(row.get('time').attributes('datetime')).toBe(newest.sampled_at)
+    expect(Notify.error).toHaveBeenCalledExactlyOnceWith('「台北」手动采集：服务商拒绝凭据')
     expect([minutes, name, accountCredential].map((item) => (item.element as HTMLInputElement).value))
       .toEqual(['47', '未保存主机', 'synthetic-draft'])
     expect(api.getProviderTrafficTask).toHaveBeenCalledTimes(3)
     wrapper.unmount()
     await tick(16_000)
     expect(api.getProviderTrafficTask).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    ['failed', 'error', '「台北」手动采集：服务器流量采集失败'],
+    ['discarded', 'warning', '「台北」本次采集结果已丢弃'],
+    ['missing', 'warning', '「台北」的采集任务已失效'],
+  ] as const)('任务终态 %s 未产生新快照时只提示一次，并结束行内重试提示', async (status, severity, message) => {
+    const wrapper = await openSettings(settings({ enabled: true, hosts: [host] }))
+    const row = wrapper.get('.provider-traffic-row')
+    vi.mocked(api.refreshProviderTrafficHost).mockResolvedValue(task)
+    const readTask = vi.mocked(api.getProviderTrafficTask).mockRejectedValueOnce(new ApiError(503, '服务暂不可用'))
+    if (status === 'missing') readTask.mockRejectedValueOnce(new ApiError(404, '未找到该采集任务'))
+    else readTask.mockResolvedValueOnce({
+      ...task, status, ...(status === 'failed' ? { result: { status: 'error' as const, message: '服务器流量采集失败' } } : {}),
+    })
+
+    await button(row, '立即采集').trigger('click')
+    await flushPromises()
+    await tick(0)
+    expect(row.text()).toContain('采集任务状态读取失败，正在重试')
+    await tick(1_500)
+    expect(Notify[severity]).toHaveBeenCalledExactlyOnceWith(message)
+    expect(row.text()).not.toContain('正在重试')
+    expect(row.text()).not.toContain('采集失败')
+    expect(row.text()).not.toContain('结果已丢弃')
+    expect(row.text()).not.toContain('任务已失效')
+    expect(row.get('time').attributes('datetime')).toBe(sampledAt)
+    expect(button(row, '立即采集').attributes('disabled')).toBeUndefined()
+    await tick(16_500)
+    expect(Notify[severity]).toHaveBeenCalledTimes(1)
+    expect(readTask).toHaveBeenCalledTimes(2)
   })
 
   it('换证只清除已提交账号草稿，主机修订冲突保留原稿；删除需确认且使用当前修订', async () => {
