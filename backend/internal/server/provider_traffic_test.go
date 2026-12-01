@@ -708,7 +708,7 @@ func TestProviderTrafficTasksAndHomeSnapshots(t *testing.T) {
 	home := readTrafficHome(t, srv, member)
 	if len(home.List) != 1 || home.Total != 1 || home.List[0].Status != "waiting" ||
 		home.List[0].Remaining != nil || home.List[0].SampledAt != "" ||
-		len(home.Usage) != 1 || home.Usage[0].LatestSuccess != nil || home.Usage[0].ProviderLabel != "搬瓦工" {
+		len(home.Usage) != 1 || home.Usage[0].LatestSuccess != nil || home.Usage[0].ProviderLabel != "Bandwagon" {
 		t.Fatalf("首次采集中的首页兼容字段异常: %+v", home)
 	}
 	refreshPath := providerTrafficV2TestPath + "/hosts/kiwivm/" + host.ID + "/refresh"

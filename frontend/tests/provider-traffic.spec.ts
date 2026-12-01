@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
+import { Select } from 'ant-design-vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '@/api/request'
 import * as api from '@/api/providerTraffic'
+import AppSelect from '@/components/AppSelect.vue'
 import ProviderTrafficCard from '@/components/ProviderTrafficCard.vue'
 import ProviderTrafficSettings from '@/components/settings/ProviderTrafficSettings.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
@@ -37,7 +39,7 @@ afterEach(() => vi.useRealTimers())
 const sampledAt = '2026-11-30T02:15:00Z'
 const sample = { remaining: 0, used: 15, total: 15, unit: 'GiB', sampled_at: sampledAt }
 const kiwi: api.ProviderTrafficPlatform = {
-  id: 'kiwivm', label: '搬瓦工', instance_label: 'VEID', credential_label: 'API Key',
+  id: 'kiwivm', label: 'Bandwagon', instance_label: 'VEID', credential_label: 'API Key',
   credential_scope: 'host', metrics: { remaining: true, used: true, total: true },
 }
 const vps: api.ProviderTrafficPlatform = {
@@ -86,6 +88,12 @@ function button(scope: { findAll: (selector: string) => DOMWrapper<Element>[] },
   return found
 }
 
+function select(wrapper: VueWrapper, id: string) {
+  const control = wrapper.findAllComponents(AppSelect).find(({ vm }) => vm.$attrs.id === id)
+  if (!control) throw new Error(`找不到选择器 ${id}`)
+  return control.getComponent(Select)
+}
+
 async function openSettings(data = settings()) {
   vi.mocked(api.getProviderTrafficSettings).mockResolvedValue(data)
   const wrapper = mount(ProviderTrafficSettings)
@@ -114,8 +122,8 @@ describe('成员首页云服务商流量', () => {
     ] })
     const wrapper = mount(ProviderTrafficCard)
     await flushPromises()
-    expect(wrapper.findAll('h3').map((item) => item.text())).toEqual(['V.PS', '搬瓦工'])
-    expect(wrapper.get('section[aria-label="搬瓦工"]').text()).toContain('台北二')
+    expect(wrapper.findAll('h3').map((item) => item.text())).toEqual(['V.PS', 'Bandwagon'])
+    expect(wrapper.get('section[aria-label="Bandwagon"]').text()).toContain('台北二')
     expect(wrapper.text()).toContain('等待采集')
     expect(wrapper.text()).toContain('估算可用余量（50%）')
     expect(wrapper.text()).toContain('0.00 GiB')
@@ -177,23 +185,28 @@ describe('管理端云服务商流量', () => {
     const wrapper = await openSettings(initial)
     vi.mocked(api.createProviderTrafficHost).mockResolvedValue({ ...initial, hosts: [stopped] })
     vi.mocked(api.saveProviderTrafficHost).mockResolvedValue({ ...initial, hosts: [pending] })
+    expect(wrapper.get('[aria-labelledby="provider-traffic-hosts-title"]').text()).toContain('未启动，待添加')
+    expect(wrapper.find('section[aria-label="测试平台"]').exists()).toBe(false)
     await button(wrapper, '添加主机').trigger('click')
     const add = wrapper.get('.provider-traffic-add')
-    expect(add.get('option').text()).toBe('测试平台')
-    await add.get('input[aria-label="新主机名称"]').setValue(host.name)
+    expect(select(wrapper, 'provider-traffic-platform').text()).toContain('测试平台')
+    expect(button(add, '保存').attributes('type')).toBe('submit')
+    await add.get('input[aria-label="显示名称"]').setValue(host.name)
     await add.get('input[aria-label="实例编号"]').setValue('0123')
-    await button(add, '保存为停用').trigger('click')
+    await add.trigger('submit')
     expect(add.text()).toContain('正十进制整数')
     await add.get('input[aria-label="实例编号"]').setValue(host.instance_id)
-    await button(add, '保存为停用').trigger('click')
+    await add.trigger('submit')
     expect(add.text()).toContain('请输入 API Key')
     await add.get('input[aria-label="API Key"]').setValue('synthetic-key')
-    await button(add, '保存为停用').trigger('click')
+    await add.trigger('submit')
     await flushPromises()
     expect(api.createProviderTrafficHost).toHaveBeenCalledExactlyOnceWith('kiwivm', {
       name: host.name, instance_id: host.instance_id, half_remaining: false, credential: 'synthetic-key',
     })
     const row = wrapper.get('.provider-traffic-row')
+    expect(wrapper.get('section[aria-label="测试平台"]').find('.provider-traffic-row').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('未启动，待添加')
     expect(row.text()).toContain('已停用')
     expect(button(row, '立即采集').attributes('disabled')).toBeDefined()
     expect((row.get('input[aria-label="API Key"]').element as HTMLInputElement).value).toBe('')
@@ -217,27 +230,35 @@ describe('管理端云服务商流量', () => {
     vi.mocked(api.createProviderTrafficHost).mockResolvedValue(state)
     await button(wrapper, '添加主机').trigger('click')
     const add = wrapper.get('.provider-traffic-add')
-    await add.get('select').setValue('vps')
-    await add.get('input[aria-label="新主机名称"]').setValue('东京')
+    const platform = select(wrapper, 'provider-traffic-platform')
+    platform.vm.$emit('update:value', 'vps')
+    platform.vm.$emit('change', 'vps')
+    await flushPromises()
+    await add.get('input[aria-label="显示名称"]').setValue('东京')
     await add.get('input[aria-label="Service ID"]').setValue('555')
-    await add.get('input[aria-label="新账号名称"]').setValue(account.name)
+    await add.get('input[aria-label="账号名称"]').setValue(account.name)
     await add.get('input[aria-label="Refresh Token"]').setValue('synthetic-refresh')
-    await button(add, '保存为停用').trigger('click')
+    await add.trigger('submit')
     await flushPromises()
     expect(api.createProviderTrafficAccountWithHost).toHaveBeenCalledExactlyOnceWith({
       name: account.name, credential: 'synthetic-refresh', host: { name: '东京', instance_id: '555', half_remaining: false },
     })
-    expect(wrapper.get('.provider-traffic-account').text()).toContain('关联主机：东京')
+    expect(wrapper.get('[aria-labelledby="provider-traffic-accounts-vps"]').text()).toContain('关联主机：东京')
+    expect(wrapper.find('section[aria-label="Bandwagon"]').exists()).toBe(false)
+    expect(select(wrapper, `provider-traffic-bound-account-${vpsHost.id}`).text()).toContain(account.name)
     expect(button(wrapper, '删除账号').attributes('disabled')).toBeDefined()
 
     await button(wrapper, '添加主机').trigger('click')
     const second = wrapper.get('.provider-traffic-add')
-    await second.get('select').setValue('vps')
-    await second.get('input[aria-label="新主机名称"]').setValue('大阪')
+    await second.get('input[aria-label="显示名称"]').setValue('大阪')
+    const secondPlatform = select(wrapper, 'provider-traffic-platform')
+    secondPlatform.vm.$emit('update:value', 'vps')
+    secondPlatform.vm.$emit('change', 'vps')
+    await flushPromises()
     await second.get('input[aria-label="Service ID"]').setValue('556')
-    await second.get('label:last-of-type button').trigger('click')
-    await second.findAll('select')[2].setValue(account.id)
-    await button(second, '保存为停用').trigger('click')
+    await second.get('button[aria-label="新主机余量折半"]').trigger('click')
+    select(wrapper, 'provider-traffic-add-account').vm.$emit('update:value', account.id)
+    await second.trigger('submit')
     await flushPromises()
     expect(api.createProviderTrafficHost).toHaveBeenCalledExactlyOnceWith('vps', {
       name: '大阪', instance_id: '556', half_remaining: true, account_id: account.id,
@@ -247,7 +268,7 @@ describe('管理端云服务商流量', () => {
   it('独立保存采集和首页开关，校验整分钟范围，保留其他草稿', async () => {
     const wrapper = await openSettings(settings({ hosts: [host] }))
     const row = wrapper.get('.provider-traffic-row')
-    await row.get('input[aria-label="主机名称"]').setValue('未保存名称')
+    await row.get('input[aria-label="显示名称"]').setValue('未保存名称')
     await wrapper.get('button[aria-label="成员首页展示"]').trigger('click')
     const minutes = wrapper.get('input[aria-label="采集周期（分钟）"]')
     await minutes.setValue('4.5')
@@ -259,7 +280,7 @@ describe('管理端云服务商流量', () => {
     await button(wrapper, '保存采集设置').trigger('click')
     await flushPromises()
     expect(api.saveProviderTrafficSite).toHaveBeenCalledExactlyOnceWith({ enabled: false, home_enabled: true, interval_minutes: 1440 })
-    expect((row.get('input[aria-label="主机名称"]').element as HTMLInputElement).value).toBe('未保存名称')
+    expect((row.get('input[aria-label="显示名称"]').element as HTMLInputElement).value).toBe('未保存名称')
     const changes = wrapper.emitted('dirty-change')
     expect(changes?.[changes.length - 1]).toEqual([true])
   })
@@ -293,7 +314,7 @@ describe('管理端云服务商流量', () => {
     await tick(1_500)
     expect(row.text()).toContain('采集中')
     const minutes = wrapper.get('input[aria-label="采集周期（分钟）"]')
-    const name = other.get('input[aria-label="主机名称"]')
+    const name = other.get('input[aria-label="显示名称"]')
     const accountCredential = wrapper.get('input[aria-label="新 Refresh Token"]')
     await minutes.setValue('47')
     await name.setValue('未保存主机')
@@ -370,7 +391,7 @@ describe('管理端云服务商流量', () => {
     const accountRow = wrapper.get('.provider-traffic-account')
     const updatedHost = { ...vpsHost, revision: 'vps-new' }
     const updatedAccount = { ...account, revision: 'account-new' }
-    await row.get('input[aria-label="主机名称"]').setValue('未保存主机')
+    await row.get('input[aria-label="显示名称"]').setValue('未保存主机')
     await accountRow.get('input[aria-label="新 Refresh Token"]').setValue('synthetic-new')
     vi.mocked(api.saveProviderTrafficAccount).mockResolvedValue({ ...initial, hosts: [updatedHost], accounts: [updatedAccount] })
     await button(accountRow, '保存账号').trigger('click')
@@ -380,7 +401,7 @@ describe('管理端云服务商流量', () => {
     })
     expect((accountRow.get('input[aria-label="新 Refresh Token"]').element as HTMLInputElement).value).toBe('')
     expect(row.text()).toContain('绑定已在其他操作中更改')
-    expect((row.get('input[aria-label="主机名称"]').element as HTMLInputElement).value).toBe('未保存主机')
+    expect((row.get('input[aria-label="显示名称"]').element as HTMLInputElement).value).toBe('未保存主机')
     expect(button(row, '保存主机').attributes('disabled')).toBeDefined()
     await button(row, '采用最新绑定').trigger('click')
 
@@ -391,6 +412,8 @@ describe('管理端云服务商流量', () => {
     await flushPromises()
     expect(api.deleteProviderTrafficHost).toHaveBeenCalledExactlyOnceWith('vps', vpsHost.id, updatedHost.revision)
     expect(wrapper.find('.provider-traffic-row').exists()).toBe(false)
+    expect(wrapper.text()).toContain('未启动，待添加')
+    expect(accountRow.text()).toContain('关联主机：无')
     vi.mocked(api.deleteProviderTrafficAccount).mockResolvedValue(settings())
     await button(accountRow, '删除账号').trigger('click')
     wrapper.getComponent(ConfirmModal).vm.$emit('confirm')
@@ -461,7 +484,7 @@ describe('管理端云服务商流量', () => {
     expect(row.text()).toContain('99.00 GiB')
     expect(api.getProviderTrafficTask).not.toHaveBeenCalled()
 
-    await row.get('input[aria-label="主机名称"]').setValue('旧修订草稿')
+    await row.get('input[aria-label="显示名称"]').setValue('旧修订草稿')
     vi.mocked(api.saveProviderTrafficHost).mockRejectedValueOnce(new ApiError(409, '绑定修订冲突'))
     vi.mocked(api.getProviderTrafficSettings).mockResolvedValue({ ...initial, hosts: [{ ...changed, revision: 'rev3' }] })
     await button(row, '保存主机').trigger('click')

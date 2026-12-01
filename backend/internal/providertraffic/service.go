@@ -33,7 +33,7 @@ var (
 	ErrCredentialRequired = errors.New("首次绑定或更换实例必须填写凭据")
 	// ErrRevisionConflict 表示绑定修订缺失、为空或与当前绑定不匹配。
 	ErrRevisionConflict    = errors.New("绑定修订冲突")
-	ErrInvalidHostName     = errors.New("主机名称必须为 1 到 64 个字符")
+	ErrInvalidHostName     = errors.New("显示名称必须为 1 到 64 个字符")
 	ErrInvalidAccountName  = errors.New("账号名称必须为 1 到 64 个字符")
 	ErrInvalidInterval     = errors.New("采集周期必须为 5 到 1440 分钟")
 	ErrDuplicateInstance   = errors.New("该实例已添加")

@@ -13,7 +13,7 @@ func TestProviderCatalogMetadata(t *testing.T) {
 	h := newCollectorHarness(t)
 	want := []ProviderMetadata{
 		{
-			ID: ProviderKiwiVM, Label: "搬瓦工", InstanceLabel: "VEID",
+			ID: ProviderKiwiVM, Label: "Bandwagon", InstanceLabel: "VEID",
 			CredentialLabel: "API Key", CredentialScope: CredentialHost,
 			Metrics: TrafficMetrics{Remaining: true, Used: true, Total: true},
 		},

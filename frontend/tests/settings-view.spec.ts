@@ -93,7 +93,7 @@ const defaultProviderTrafficSettings: ProviderTrafficSettings = {
   accounts: [],
   catalog: [
     {
-      id: 'kiwivm', label: '搬瓦工', instance_label: 'VEID', credential_label: 'API Key',
+      id: 'kiwivm', label: 'Bandwagon', instance_label: 'VEID', credential_label: 'API Key',
       credential_scope: 'host', metrics: { remaining: true, used: true, total: true },
     },
     {
@@ -199,8 +199,8 @@ describe('SettingsView 基础渲染', () => {
     const card = wrapper.find('#provider-traffic')
     expect(card.exists()).toBe(true)
     expect(card.text()).toContain('服务器剩余流量')
-    expect(card.text()).toContain('搬瓦工')
-    expect(card.text()).toContain('V.PS')
+    expect(card.text()).toContain('未启动，待添加')
+    expect(card.find('[aria-labelledby="provider-traffic-accounts-vps"]').exists()).toBe(false)
   })
 
   it('高级模式不可用时只显示基础模式提示', async () => {

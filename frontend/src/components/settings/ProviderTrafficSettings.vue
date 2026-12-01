@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Alert, Button, Card, Input, InputNumber, Switch, Tag } from 'ant-design-vue'
 import dayjs from 'dayjs'
+import AppSelect from '@/components/AppSelect.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import ProviderTrafficSample from '@/components/ProviderTrafficSample.vue'
 import { Notify } from '@/components/Notify'
@@ -71,6 +72,15 @@ const add = ref<{
 }>()
 const confirmation = ref<{ kind: 'host' | 'account'; id: string; revision: string; name: string }>()
 const catalog = computed(() => settings.value?.catalog ?? [])
+const hostPlatforms = computed(() => catalog.value.map((platform) => ({
+  platform,
+  rows: Object.entries(hosts).filter(([, row]) => row.provider === platform.id),
+})).filter(({ rows }) => rows.length))
+const accountPlatforms = computed(() => catalog.value.filter(({ credential_scope }) => credential_scope === 'account').map((platform) => ({
+  platform,
+  rows: Object.entries(accounts).filter(([, row]) => row.provider === platform.id),
+})).filter(({ rows }) => rows.length))
+const platformOptions = computed(() => catalog.value.map(({ id, label }) => ({ value: id, label })))
 const addingPlatform = computed(() => catalog.value.find((platform) => platform.id === add.value?.provider))
 const hasConflict = (row: HostRow | AccountRow) => row.revision !== row.saved?.revision
 
@@ -114,6 +124,14 @@ function boundHosts(id: string) {
 
 function configuredAccounts(provider: string) {
   return (settings.value?.accounts ?? []).filter((account) => account.provider === provider && account.credential_configured)
+}
+
+function accountOptions(provider: string, currentId?: string) {
+  const options = configuredAccounts(provider).map(({ id, name }) => ({ value: id, label: name, disabled: false }))
+  if (currentId !== undefined && !options.some(({ value }) => value === currentId)) {
+    options.unshift({ value: currentId, label: '待配置账号', disabled: true })
+  }
+  return options
 }
 
 function applySettings(data: ProviderTrafficSettings, submitted = '') {
@@ -284,7 +302,7 @@ async function write(key: string, save: () => Promise<ProviderTrafficSettings>, 
     if (!active) return
     applySettings(data, key)
     if (key === 'add') add.value = undefined
-    Notify.success(key === 'add' ? '主机已保存为停用' : '服务器流量设置已更新')
+    Notify.success(key === 'add' ? '主机已保存' : '服务器流量设置已更新')
   } catch (err) {
     if (active) onError(errorText(err))
   } finally {
@@ -332,7 +350,7 @@ function nameValid(name: string) {
 function hostFields(draft: HostDraft, platform: ProviderTrafficPlatform) {
   const name = draft.name.trim()
   const instance_id = draft.instance_id.trim()
-  if (!nameValid(name)) throw new Error('主机名称须为 1–64 个字符')
+  if (!nameValid(name)) throw new Error('显示名称须为 1–64 个字符')
   if (!/^[1-9][0-9]*$/.test(instance_id)) throw new Error(`${platform.instance_label} 须为正十进制整数`)
   return { name, instance_id, half_remaining: draft.half_remaining }
 }
@@ -458,7 +476,8 @@ async function refresh(row: HostRow) {
     </div>
     <div v-else-if="!settings || checkingAvailability" class="text-sm text-text-tertiary">加载中…</div>
     <div v-else class="flex max-w-2xl flex-col gap-4">
-      <div class="provider-traffic-total flex flex-col items-start gap-2">
+      <section class="provider-traffic-total grid justify-items-start gap-2" aria-labelledby="provider-traffic-site-title">
+        <h3 id="provider-traffic-site-title" class="font-medium">采集与展示</h3>
         <label class="flex items-center gap-2 text-sm">
           <Switch v-model:checked="site.enabled" aria-label="启用自动采集" :disabled="!!writing" />
           启用自动采集
@@ -477,147 +496,160 @@ async function refresh(row: HostRow) {
           保存采集设置
         </Button>
         <Alert v-if="siteError" type="error" show-icon :message="siteError" />
-      </div>
+      </section>
 
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
-        <h3 class="font-medium">主机绑定</h3>
-        <Button size="small" :disabled="!canWrite || !!add || !catalog.length" @click="startAdd">添加主机</Button>
-      </div>
-      <div v-if="add && addingPlatform" class="provider-traffic-add grid gap-2 rounded bg-surface-subtle p-3">
-        <label class="grid gap-1 text-sm">
-          平台
-          <select v-model="add.provider" aria-label="平台" :disabled="!!writing" class="min-w-0 max-w-full rounded border border-border-subtle bg-surface p-1.5"
-                  @change="selectPlatform">
-            <option v-for="platform in catalog" :key="platform.id" :value="platform.id">{{ platform.label }}</option>
-          </select>
-        </label>
-        <Input v-model:value="add.draft.name" placeholder="主机名称" aria-label="新主机名称" :disabled="!!writing" />
-        <Input v-model:value="add.draft.instance_id" :placeholder="addingPlatform.instance_label"
-               :aria-label="addingPlatform.instance_label" inputmode="numeric" :disabled="!!writing" />
-        <template v-if="addingPlatform.credential_scope === 'account'">
-          <label class="grid gap-1 text-sm">
-            账号来源
-            <select v-model="add.accountSource" aria-label="账号来源" :disabled="!!writing" class="min-w-0 max-w-full rounded border border-border-subtle bg-surface p-1.5"
-                    @change="add.draft.credential = ''; add.error = ''">
-              <option value="new">新建账号</option>
-              <option value="existing" :disabled="!configuredAccounts(add.provider).length">选择已有账号</option>
-            </select>
-          </label>
-          <label v-if="add.accountSource === 'existing'" class="grid gap-1 text-sm">
-            账号
-            <select v-model="add.draft.account_id" aria-label="账号" :disabled="!!writing"
-                    class="min-w-0 max-w-full rounded border border-border-subtle bg-surface p-1.5">
-              <option value="" disabled>选择账号</option>
-              <option v-for="account in configuredAccounts(add.provider)" :key="account.id" :value="account.id">{{ account.name }}</option>
-            </select>
-          </label>
-          <Input v-else v-model:value="add.accountName" placeholder="账号名称" aria-label="新账号名称" :disabled="!!writing" />
-        </template>
-        <Input.Password v-if="addingPlatform.credential_scope === 'host' || add.accountSource === 'new'"
-                        v-model:value="add.draft.credential" :placeholder="addingPlatform.credential_label"
-                        :aria-label="addingPlatform.credential_label" autocomplete="new-password" :disabled="!!writing" />
-        <label class="flex items-center gap-2 text-sm">
-          <Switch v-model:checked="add.draft.half_remaining" aria-label="新主机余量折半" :disabled="!!writing" />
-          余量折半
-        </label>
-        <div class="flex flex-wrap items-center gap-2">
-          <Button type="primary" size="small" :loading="writing === 'add'" :disabled="!canWrite" @click="submitAdd">保存为停用</Button>
-          <Button size="small" :disabled="!!writing" @click="add = undefined">取消添加</Button>
+      <section class="grid min-w-0 gap-3 border-t border-border-subtle pt-3" aria-labelledby="provider-traffic-hosts-title">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="provider-traffic-hosts-title" class="font-medium">主机绑定</h3>
+          <Button v-if="!add" :disabled="!canWrite || !catalog.length" @click="startAdd">添加主机</Button>
         </div>
-        <Alert v-if="add.error" type="error" show-icon :message="add.error" />
-      </div>
-
-      <section v-for="platform in catalog" :key="platform.id" class="grid min-w-0 gap-2" :aria-label="platform.label">
-        <h4 class="font-medium">{{ platform.label }}</h4>
-        <div v-for="[id, row] in Object.entries(hosts).filter(([, row]) => row.provider === platform.id)" :key="id"
-             class="provider-traffic-row grid min-w-0 gap-2 rounded border border-border-subtle p-3">
-          <div class="flex flex-wrap gap-2 text-sm">
-            <span class="break-all font-medium">{{ row.saved?.name ?? row.draft.name }}</span>
-            <Tag v-if="row.saved">{{ row.saved.enabled ? '已启用' : '已停用' }}</Tag>
-            <Tag v-if="row.saved">{{ row.saved.credential_configured ? '凭据已保存' : '凭据未配置' }}</Tag>
+        <p v-if="!add && !hostPlatforms.length" class="rounded-lg bg-surface-subtle px-3 py-4 text-center text-sm text-text-secondary">
+          未启动，待添加
+        </p>
+        <form v-if="add && addingPlatform" class="provider-traffic-add grid min-w-0 gap-3 rounded-lg border border-border-subtle bg-surface-subtle p-3"
+              aria-label="添加主机" @submit.prevent="submitAdd">
+          <div class="grid min-w-0 gap-1 text-sm">
+            <label for="provider-traffic-platform">平台</label>
+            <AppSelect id="provider-traffic-platform" v-model:value="add.provider" :options="platformOptions"
+                       class="w-full min-w-0" :disabled="!!writing" @change="selectPlatform" />
           </div>
-          <Input v-model:value="row.draft.name" aria-label="主机名称" placeholder="主机名称" :disabled="!!writing" />
-          <Input v-model:value="row.draft.instance_id" :aria-label="platform.instance_label"
-                 :placeholder="platform.instance_label" inputmode="numeric" :disabled="!!writing" />
-          <Input.Password v-if="platform.credential_scope === 'host'" v-model:value="row.draft.credential"
-                          :aria-label="platform.credential_label" :placeholder="`${platform.credential_label}（留空保留原凭据）`"
-                          autocomplete="new-password" :disabled="!!writing" />
-          <label v-else class="grid gap-1 text-sm">
-            绑定账号
-            <select v-model="row.draft.account_id" aria-label="绑定账号" :disabled="!!writing"
-                    class="min-w-0 max-w-full rounded border border-border-subtle bg-surface p-1.5">
-              <option v-if="!configuredAccounts(platform.id).some(account => account.id === row.draft.account_id)"
-                      :value="row.draft.account_id" disabled>待配置账号</option>
-              <option v-for="account in configuredAccounts(platform.id)" :key="account.id" :value="account.id">{{ account.name }}</option>
-            </select>
+          <label class="grid min-w-0 gap-1 text-sm">
+            显示名称
+            <Input v-model:value="add.draft.name" aria-label="显示名称" :disabled="!!writing" />
           </label>
-          <div class="flex flex-wrap gap-3 text-sm">
-            <label class="flex items-center gap-2">
-              <Switch v-model:checked="row.draft.enabled" aria-label="启用主机采集" :disabled="!!writing" />启用主机采集
+          <label class="grid min-w-0 gap-1 text-sm">
+            {{ addingPlatform.instance_label }}
+            <Input v-model:value="add.draft.instance_id" :aria-label="addingPlatform.instance_label" inputmode="numeric" :disabled="!!writing" />
+          </label>
+          <template v-if="addingPlatform.credential_scope === 'account'">
+            <div class="grid min-w-0 gap-1 text-sm">
+              <label for="provider-traffic-account-source">账号来源</label>
+              <AppSelect id="provider-traffic-account-source" v-model:value="add.accountSource" class="w-full min-w-0"
+                         :disabled="!!writing" :options="[
+                           { value: 'new', label: '新建账号' },
+                           { value: 'existing', label: '选择已有账号', disabled: !configuredAccounts(add.provider).length },
+                         ]" @change="add.draft.credential = ''; add.error = ''" />
+            </div>
+            <div v-if="add.accountSource === 'existing'" class="grid min-w-0 gap-1 text-sm">
+              <label for="provider-traffic-add-account">账号</label>
+              <AppSelect id="provider-traffic-add-account" :value="add.draft.account_id || undefined"
+                         :options="accountOptions(add.provider)" placeholder="选择账号" class="w-full min-w-0"
+                         :disabled="!!writing" @update:value="add.draft.account_id = $event" />
+            </div>
+            <label v-else class="grid min-w-0 gap-1 text-sm">
+              账号名称
+              <Input v-model:value="add.accountName" aria-label="账号名称" :disabled="!!writing" />
             </label>
-            <label class="flex items-center gap-2">
-              <Switch v-model:checked="row.draft.half_remaining" aria-label="余量折半" :disabled="!!writing" />余量折半
-            </label>
+          </template>
+          <label v-if="addingPlatform.credential_scope === 'host' || add.accountSource === 'new'" class="grid min-w-0 gap-1 text-sm">
+            {{ addingPlatform.credential_label }}
+            <Input.Password v-model:value="add.draft.credential" :aria-label="addingPlatform.credential_label"
+                            autocomplete="new-password" :disabled="!!writing" />
+          </label>
+          <label class="flex items-center gap-2 text-sm">
+            <Switch v-model:checked="add.draft.half_remaining" aria-label="新主机余量折半" :disabled="!!writing" />
+            余量折半
+          </label>
+          <Alert v-if="add.error" type="error" show-icon :message="add.error" />
+          <div class="flex flex-wrap items-center gap-2">
+            <Button type="primary" html-type="submit" :loading="writing === 'add'" :disabled="!canWrite">保存</Button>
+            <Button :disabled="!!writing" @click="add = undefined">取消</Button>
           </div>
+        </form>
 
-          <div v-if="hasConflict(row)" class="grid justify-items-start gap-2">
-            <Alert type="warning" show-icon message="绑定已在其他操作中更改。采用最新设置会清除本主机草稿。" />
-            <Button size="small" :disabled="!!writing" @click="useLatestHost(id, row)">采用最新绑定</Button>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <Button type="primary" size="small" :loading="writing === 'host-' + id"
-                    :disabled="!canWrite || hasConflict(row) || !hostDirty(row)" @click="saveHost(row, platform)">保存主机</Button>
-            <Button size="small" :loading="row.submitting" :disabled="!canRefresh(row)" @click="refresh(row)">立即采集</Button>
-            <Button v-if="row.saved" size="small" danger :disabled="!canWrite"
-                    @click="confirmation = { kind: 'host', id, name: row.saved.name, revision: row.saved.revision }">解除绑定</Button>
-          </div>
-          <div v-if="row.saved" class="grid gap-1 rounded bg-surface-subtle p-2 text-sm" aria-live="polite">
-            <span v-if="!row.saved.enabled">主机已停用</span>
-            <span v-else-if="!settings.enabled">采集已暂停</span>
-            <span v-else-if="row.task">{{ row.task.status === 'queued' ? '采集已排队' : '采集中' }}</span>
-            <span v-else-if="row.saved.status === 'waiting'">等待采集</span>
-            <span v-else-if="row.saved.status === 'error'" class="text-danger">
-              {{ row.saved.latest_success ? '更新失败' : '采集失败' }}<template v-if="row.saved.result?.message"> · {{ row.saved.result.message }}</template>
-            </span>
-            <ProviderTrafficSample v-if="row.saved.latest_success" :sample="row.saved.latest_success"
-                                   :half="row.saved.half_remaining" :previous="row.saved.status === 'error' || !settings.enabled || !row.saved.enabled" />
-            <span v-if="row.saved.attempted_at" class="text-xs text-text-secondary">
-              最近尝试 {{ dayjs(row.saved.attempted_at).format('YYYY-MM-DD HH:mm:ss') }}
-            </span>
-            <span v-if="row.saved.result?.hint" class="text-xs text-text-secondary">{{ row.saved.result.hint }}</span>
-            <span v-if="row.taskReadFailed" class="text-xs text-text-secondary">采集任务状态读取失败，正在重试</span>
-          </div>
-          <Alert v-if="row.error" type="error" show-icon :message="row.error" />
-        </div>
-
-        <template v-if="platform.credential_scope === 'account'">
-          <h5 class="mt-1 text-sm font-medium">{{ platform.label }} 账号</h5>
-          <p v-if="!Object.values(accounts).some(row => row.provider === platform.id)" class="text-sm text-text-secondary">暂无账号</p>
-          <div v-for="[id, row] in Object.entries(accounts).filter(([, row]) => row.provider === platform.id)" :key="id"
-               class="provider-traffic-account grid min-w-0 gap-2 rounded border border-border-subtle p-3">
+        <section v-for="{ platform, rows } in hostPlatforms" :key="platform.id" class="grid min-w-0 gap-2" :aria-label="platform.label">
+          <h4 class="font-medium">{{ platform.label }}</h4>
+          <div v-for="[id, row] in rows" :key="id"
+               class="provider-traffic-row grid min-w-0 gap-2 rounded-lg border border-border-subtle p-3">
             <div class="flex flex-wrap gap-2 text-sm">
               <span class="break-all font-medium">{{ row.saved?.name ?? row.draft.name }}</span>
+              <Tag v-if="row.saved">{{ row.saved.enabled ? '已启用' : '已停用' }}</Tag>
               <Tag v-if="row.saved">{{ row.saved.credential_configured ? '凭据已保存' : '凭据未配置' }}</Tag>
             </div>
-            <div class="break-all text-xs text-text-secondary">
-              关联主机：{{ boundHosts(id).map(host => host.name).join('、') || '无' }}
+            <label class="grid min-w-0 gap-1 text-sm">
+              显示名称
+              <Input v-model:value="row.draft.name" aria-label="显示名称" :disabled="!!writing" />
+            </label>
+            <label class="grid min-w-0 gap-1 text-sm">
+              {{ platform.instance_label }}
+              <Input v-model:value="row.draft.instance_id" :aria-label="platform.instance_label" inputmode="numeric" :disabled="!!writing" />
+            </label>
+            <Input.Password v-if="platform.credential_scope === 'host'" v-model:value="row.draft.credential"
+                            :aria-label="platform.credential_label" :placeholder="`${platform.credential_label}（留空保留原凭据）`"
+                            autocomplete="new-password" :disabled="!!writing" />
+            <div v-else class="grid min-w-0 gap-1 text-sm">
+              <label :for="`provider-traffic-bound-account-${id}`">绑定账号</label>
+              <AppSelect :id="`provider-traffic-bound-account-${id}`" v-model:value="row.draft.account_id"
+                         :options="accountOptions(platform.id, row.draft.account_id)" class="w-full min-w-0" :disabled="!!writing" />
             </div>
-            <Input v-model:value="row.draft.name" aria-label="账号名称" placeholder="账号名称" :disabled="!!writing" />
-            <Input.Password v-model:value="row.draft.credential" :aria-label="`新 ${platform.credential_label}`"
-                            :placeholder="`新 ${platform.credential_label}（留空保留原凭据）`" autocomplete="new-password" :disabled="!!writing" />
+            <div class="flex flex-wrap gap-3 text-sm">
+              <label class="flex items-center gap-2">
+                <Switch v-model:checked="row.draft.enabled" aria-label="启用主机采集" :disabled="!!writing" />启用主机采集
+              </label>
+              <label class="flex items-center gap-2">
+                <Switch v-model:checked="row.draft.half_remaining" aria-label="余量折半" :disabled="!!writing" />余量折半
+              </label>
+            </div>
+
             <div v-if="hasConflict(row)" class="grid justify-items-start gap-2">
-              <Alert type="warning" show-icon message="账号已在其他操作中更改。采用最新设置会清除本账号草稿。" />
-              <Button size="small" :disabled="!!writing" @click="useLatestAccount(id, row)">采用最新账号</Button>
+              <Alert type="warning" show-icon message="绑定已在其他操作中更改。采用最新设置会清除本主机草稿。" />
+              <Button size="small" :disabled="!!writing" @click="useLatestHost(id, row)">采用最新绑定</Button>
             </div>
             <div class="flex flex-wrap gap-2">
-              <Button type="primary" size="small" :loading="writing === 'account-' + id"
-                      :disabled="!canWrite || hasConflict(row) || !accountDirty(row)" @click="saveAccount(row)">保存账号</Button>
-              <Button v-if="row.saved" size="small" danger :disabled="!canWrite || !!boundHosts(id).length"
-                      @click="confirmation = { kind: 'account', id, name: row.saved.name, revision: row.saved.revision }">删除账号</Button>
+              <Button type="primary" size="small" :loading="writing === 'host-' + id"
+                      :disabled="!canWrite || hasConflict(row) || !hostDirty(row)" @click="saveHost(row, platform)">保存主机</Button>
+              <Button size="small" :loading="row.submitting" :disabled="!canRefresh(row)" @click="refresh(row)">立即采集</Button>
+              <Button v-if="row.saved" size="small" danger :disabled="!canWrite"
+                      @click="confirmation = { kind: 'host', id, name: row.saved.name, revision: row.saved.revision }">解除绑定</Button>
+            </div>
+            <div v-if="row.saved" class="grid gap-1 rounded bg-surface-subtle p-2 text-sm" aria-live="polite">
+              <span v-if="!row.saved.enabled">主机已停用</span>
+              <span v-else-if="!settings.enabled">采集已暂停</span>
+              <span v-else-if="row.task">{{ row.task.status === 'queued' ? '采集已排队' : '采集中' }}</span>
+              <span v-else-if="row.saved.status === 'waiting'">等待采集</span>
+              <span v-else-if="row.saved.status === 'error'" class="text-danger">
+                {{ row.saved.latest_success ? '更新失败' : '采集失败' }}<template v-if="row.saved.result?.message"> · {{ row.saved.result.message }}</template>
+              </span>
+              <ProviderTrafficSample v-if="row.saved.latest_success" :sample="row.saved.latest_success"
+                                     :half="row.saved.half_remaining" :previous="row.saved.status === 'error' || !settings.enabled || !row.saved.enabled" />
+              <span v-if="row.saved.attempted_at" class="text-xs text-text-secondary">
+                最近尝试 {{ dayjs(row.saved.attempted_at).format('YYYY-MM-DD HH:mm:ss') }}
+              </span>
+              <span v-if="row.saved.result?.hint" class="text-xs text-text-secondary">{{ row.saved.result.hint }}</span>
+              <span v-if="row.taskReadFailed" class="text-xs text-text-secondary">采集任务状态读取失败，正在重试</span>
             </div>
             <Alert v-if="row.error" type="error" show-icon :message="row.error" />
           </div>
-        </template>
+        </section>
+      </section>
+
+      <section v-for="{ platform, rows } in accountPlatforms" :key="platform.id" class="grid min-w-0 gap-3 border-t border-border-subtle pt-3"
+               :aria-labelledby="`provider-traffic-accounts-${platform.id}`">
+        <h3 :id="`provider-traffic-accounts-${platform.id}`" class="font-medium">{{ platform.label }} 账号</h3>
+        <div v-for="[id, row] in rows" :key="id"
+             class="provider-traffic-account grid min-w-0 gap-2 rounded-lg border border-border-subtle p-3">
+          <div class="flex flex-wrap gap-2 text-sm">
+            <span class="break-all font-medium">{{ row.saved?.name ?? row.draft.name }}</span>
+            <Tag v-if="row.saved">{{ row.saved.credential_configured ? '凭据已保存' : '凭据未配置' }}</Tag>
+          </div>
+          <div class="break-all text-xs text-text-secondary">
+            关联主机：{{ boundHosts(id).map(host => host.name).join('、') || '无' }}
+          </div>
+          <Input v-model:value="row.draft.name" aria-label="账号名称" placeholder="账号名称" :disabled="!!writing" />
+          <Input.Password v-model:value="row.draft.credential" :aria-label="`新 ${platform.credential_label}`"
+                          :placeholder="`新 ${platform.credential_label}（留空保留原凭据）`" autocomplete="new-password" :disabled="!!writing" />
+          <div v-if="hasConflict(row)" class="grid justify-items-start gap-2">
+            <Alert type="warning" show-icon message="账号已在其他操作中更改。采用最新设置会清除本账号草稿。" />
+            <Button size="small" :disabled="!!writing" @click="useLatestAccount(id, row)">采用最新账号</Button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <Button type="primary" size="small" :loading="writing === 'account-' + id"
+                    :disabled="!canWrite || hasConflict(row) || !accountDirty(row)" @click="saveAccount(row)">保存账号</Button>
+            <Button v-if="row.saved" size="small" danger :disabled="!canWrite || !!boundHosts(id).length"
+                    @click="confirmation = { kind: 'account', id, name: row.saved.name, revision: row.saved.revision }">删除账号</Button>
+          </div>
+          <Alert v-if="row.error" type="error" show-icon :message="row.error" />
+        </div>
       </section>
     </div>
   </Card>
