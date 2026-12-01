@@ -23,10 +23,10 @@ type VPSAccount struct {
 	CredentialConfigured bool
 }
 
-// VPSAccounts 按创建顺序读取已保存的 V.PS 账号。
+// VPSAccounts 按管理端显示顺序读取已保存的 V.PS 账号。
 func (s *Service) VPSAccounts(ctx context.Context) ([]VPSAccount, error) {
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, name, edit_revision, credential_revision IS NOT NULL
-		FROM provider_traffic_accounts WHERE provider = ? ORDER BY rowid`, ProviderVPS)
+		FROM provider_traffic_accounts WHERE settings_id = 1 AND provider = ? ORDER BY display_order, id`, ProviderVPS)
 	if err != nil {
 		return nil, fmt.Errorf("查询 V.PS 账号失败: %w", err)
 	}
@@ -89,8 +89,10 @@ func (s *Service) createVPSAccountWithHost(ctx context.Context, name, credential
 			return fmt.Errorf("加密 V.PS 账号凭据失败: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_traffic_accounts
-			(id, provider, name, credential_ciphertext, credential_revision, edit_revision)
-			VALUES (?, ?, ?, ?, ?, ?)`, accountID, ProviderVPS, name, ciphertext, revision, revision); err != nil {
+			(id, provider, name, credential_ciphertext, credential_revision, edit_revision, display_order)
+			VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(display_order), 0) + 1
+				FROM provider_traffic_accounts WHERE settings_id = 1 AND provider = ?))`,
+			accountID, ProviderVPS, name, ciphertext, revision, revision, ProviderVPS); err != nil {
 			return fmt.Errorf("创建 V.PS 账号失败: %w", err)
 		}
 		in.AccountID = accountID
@@ -242,11 +244,12 @@ func checkHostAccount(ctx context.Context, tx *sql.Tx, key hostKey, accountID st
 
 func writeLegacyVPSAccount(ctx context.Context, tx *sql.Tx, ciphertext, revision string) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO provider_traffic_accounts
-		(id, provider, name, legacy, credential_ciphertext, credential_revision, edit_revision)
-		VALUES (?, ?, 'V.PS', 1, ?, ?, ?)
+		(id, provider, name, legacy, credential_ciphertext, credential_revision, edit_revision, display_order)
+		VALUES (?, ?, 'V.PS', 1, ?, ?, ?, (SELECT COALESCE(MAX(display_order), 0) + 1
+			FROM provider_traffic_accounts WHERE settings_id = 1 AND provider = ?))
 		ON CONFLICT(id) DO UPDATE SET credential_ciphertext = excluded.credential_ciphertext,
 			credential_revision = excluded.credential_revision, edit_revision = excluded.edit_revision`,
-		legacyVPSAccountID, ProviderVPS, ciphertext, revision, revision); err != nil {
+		legacyVPSAccountID, ProviderVPS, ciphertext, revision, revision, ProviderVPS); err != nil {
 		return fmt.Errorf("保存 V.PS 兼容账号失败: %w", err)
 	}
 	return nil

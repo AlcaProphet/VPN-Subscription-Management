@@ -140,7 +140,7 @@ func TestProviderTrafficUsageMigrationRollsBackAndReopens(t *testing.T) {
 	if err := reopened.Migrate(ctx, migrations.FS); err != nil {
 		t.Fatal(err)
 	}
-	if err := reopened.DB().QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 4 {
+	if err := reopened.DB().QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 5 {
 		t.Fatalf("重开库版本错误: %d, %v", version, err)
 	}
 	assertDatabaseIntegrity(t, reopened.DB())

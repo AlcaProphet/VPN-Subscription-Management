@@ -76,9 +76,13 @@ const hostPlatforms = computed(() => catalog.value.map((platform) => ({
   platform,
   rows: Object.entries(hosts).filter(([, row]) => row.provider === platform.id),
 })).filter(({ rows }) => rows.length))
+const accountRows = computed(() => [
+  ...(settings.value?.accounts ?? []).map(({ id }) => [id, accounts[id]] as const),
+  ...Object.entries(accounts).filter(([, row]) => !row.saved),
+])
 const accountPlatforms = computed(() => catalog.value.filter(({ credential_scope }) => credential_scope === 'account').map((platform) => ({
   platform,
-  rows: Object.entries(accounts).filter(([, row]) => row.provider === platform.id),
+  rows: accountRows.value.filter(([, row]) => row.provider === platform.id),
 })).filter(({ rows }) => rows.length))
 const platformOptions = computed(() => catalog.value.map(({ id, label }) => ({ value: id, label })))
 const addingPlatform = computed(() => catalog.value.find((platform) => platform.id === add.value?.provider))
@@ -122,12 +126,20 @@ function boundHosts(id: string) {
   return Object.values(hosts).flatMap(({ saved }) => saved?.account_id === id ? [saved] : [])
 }
 
+function platformAccounts(provider: string) {
+  return (settings.value?.accounts ?? []).filter((account) => account.provider === provider)
+}
+
 function configuredAccounts(provider: string) {
-  return (settings.value?.accounts ?? []).filter((account) => account.provider === provider && account.credential_configured)
+  return platformAccounts(provider).filter((account) => account.credential_configured)
 }
 
 function accountOptions(provider: string, currentId?: string) {
-  const options = configuredAccounts(provider).map(({ id, name }) => ({ value: id, label: name, disabled: false }))
+  const options = platformAccounts(provider)
+    .filter(({ id, credential_configured }) => credential_configured || id === currentId)
+    .map(({ id, name, credential_configured }) => ({
+      value: id, label: credential_configured ? name : '待配置账号', disabled: !credential_configured,
+    }))
   if (currentId !== undefined && !options.some(({ value }) => value === currentId)) {
     options.unshift({ value: currentId, label: '待配置账号', disabled: true })
   }

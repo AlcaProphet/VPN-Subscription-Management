@@ -384,6 +384,42 @@ describe('管理端云服务商流量', () => {
     expect(readTask).toHaveBeenCalledTimes(2)
   })
 
+  it('换绑与重载后按 API 顺序显示账号，草稿和未配置选项按 ID 处理', async () => {
+    const other = { ...account, id: 'acct-z', name: '账号 Z' }
+    const pending = { ...account, id: 'acct-pending', name: '旧账号', credential_configured: false }
+    const pendingHost = { ...vpsHost, id: 'vps-old', name: '旧主机', account_id: pending.id }
+    const initial = settings({ accounts: [account, pending, other], hosts: [vpsHost, pendingHost] })
+    const wrapper = await openSettings(initial)
+    const cards = (view: VueWrapper) => view.findAll('.provider-traffic-account')
+    const options = (view: VueWrapper, id: string) =>
+      select(view, `provider-traffic-bound-account-${id}`).props('options')
+    const draft = (row: DOMWrapper<Element>) => row.get<HTMLInputElement>('input[aria-label="账号名称"]')
+    const otherCard = cards(wrapper)[2]!
+    await draft(otherCard).setValue('未保存的 Z')
+    const updated = {
+      ...initial,
+      accounts: [other, pending, { ...account, revision: 'account-updated' }],
+      hosts: [{ ...vpsHost, account_id: other.id, revision: 'host-rebound' }, pendingHost],
+    }
+    vi.mocked(api.saveProviderTrafficHost).mockResolvedValue(updated)
+    select(wrapper, `provider-traffic-bound-account-${vpsHost.id}`).vm.$emit('update:value', other.id)
+    await flushPromises()
+    await button(wrapper.findAll('.provider-traffic-row')[0]!, '保存主机').trigger('click')
+    await flushPromises()
+    expect(api.saveProviderTrafficHost).toHaveBeenCalledWith('vps', vpsHost.id, expect.objectContaining({ account_id: other.id }))
+    expect(cards(wrapper).map((row) => draft(row).element.value)).toEqual(['未保存的 Z', pending.name, account.name])
+    expect(cards(wrapper)[0]!.text()).toContain('关联主机：东京')
+    expect(options(wrapper, vpsHost.id)).toMatchObject([{ value: other.id }, { value: account.id }])
+    expect(options(wrapper, pendingHost.id)).toMatchObject([
+      { value: other.id }, { value: pending.id, label: '待配置账号', disabled: true }, { value: account.id },
+    ])
+
+    wrapper.unmount()
+    const reopened = await openSettings(updated)
+    expect(cards(reopened).map((row) => draft(row).element.value)).toEqual([other.name, pending.name, account.name])
+    expect(options(reopened, vpsHost.id)).toMatchObject([{ value: other.id }, { value: account.id }])
+  })
+
   it('换证只清除已提交账号草稿，主机修订冲突保留原稿；删除需确认且使用当前修订', async () => {
     const initial = settings({ hosts: [vpsHost], accounts: [account] })
     const wrapper = await openSettings(initial)

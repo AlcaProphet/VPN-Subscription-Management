@@ -2,6 +2,7 @@
 package providertraffic
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -381,15 +383,18 @@ func (s *Service) writeHost(ctx context.Context, tx *sql.Tx, in SaveHostInput, d
 			ciphertext = sql.NullString{String: encrypted, Valid: true}
 		}
 	}
-	query := `INSERT INTO provider_traffic_hosts
-			(provider, instance_id, name, enabled, half_remaining, account_id, credential_ciphertext, revision, edit_revision, id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	if !creating {
-		query = `UPDATE provider_traffic_hosts SET provider = ?, instance_id = ?, name = ?, enabled = ?,
-				half_remaining = ?, account_id = ?, credential_ciphertext = ?, revision = ?, edit_revision = ? WHERE id = ?`
+	query := `UPDATE provider_traffic_hosts SET provider = ?, instance_id = ?, name = ?, enabled = ?,
+		half_remaining = ?, account_id = ?, credential_ciphertext = ?, revision = ?, edit_revision = ? WHERE id = ?`
+	args := []any{key.provider, in.InstanceID, in.Name, boolToInt(in.Enabled),
+		boolToInt(in.HalfRemaining), accountID, ciphertext, revision, editRevision, key.id}
+	if creating {
+		query = `INSERT INTO provider_traffic_hosts
+			(provider, instance_id, name, enabled, half_remaining, account_id, credential_ciphertext, revision, edit_revision, id, display_order)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(display_order), 0) + 1
+				FROM provider_traffic_hosts WHERE settings_id = 1 AND provider = ?))`
+		args = append(args, key.provider)
 	}
-	_, err = tx.ExecContext(ctx, query, key.provider, in.InstanceID, in.Name, boolToInt(in.Enabled),
-		boolToInt(in.HalfRemaining), accountID, ciphertext, revision, editRevision, key.id)
+	_, err = tx.ExecContext(ctx, query, args...)
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
 		return ErrDuplicateInstance
@@ -683,17 +688,18 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 	}
 	hosts := make(map[Provider][]ProviderBinding, len(s.catalog))
 	legacy := make(map[Provider]ProviderBinding, len(s.catalog))
+	accountOrders := make(map[string]int64)
 	// 账号修订与主机来自同一个数据库快照，未绑定主机的账号也保留在结果中。
 	rows, err := q.QueryContext(ctx, `SELECT s.enabled, s.home_enabled, COALESCE(s.interval_minutes, ?),
 		legacy.credential_revision, h.id, h.provider, h.instance_id, h.name, h.enabled,
-		h.half_remaining, h.revision, h.edit_revision, a.id, a.credential_revision, a.name, a.edit_revision,
+		h.half_remaining, h.revision, h.edit_revision, a.id, a.credential_revision, a.name, a.edit_revision, a.display_order,
 		l.attempted_at, l.error_category, l.sampled_at, l.remaining, l.used, l.total, l.unit
 		FROM provider_traffic_settings s
 		LEFT JOIN (provider_traffic_hosts h FULL OUTER JOIN provider_traffic_accounts a ON a.id = h.account_id)
 			ON COALESCE(h.settings_id, a.settings_id) = s.id
 		LEFT JOIN provider_traffic_accounts legacy ON legacy.id = ?
 		LEFT JOIN provider_traffic_latest l ON l.host_id = h.id AND l.binding_revision = h.revision
-		WHERE s.id = 1 ORDER BY h.rowid, a.rowid`, defaultIntervalMinutes, legacyVPSAccountID)
+		WHERE s.id = 1 ORDER BY h.display_order, h.id`, defaultIntervalMinutes, legacyVPSAccountID)
 	if err != nil {
 		return Settings{}, fmt.Errorf("读取服务器剩余流量设置失败: %w", err)
 	}
@@ -701,11 +707,12 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 	for rows.Next() {
 		var legacyRevision, id, provider, instance, name, revision, editRevision, accountID, accountRevision sql.NullString
 		var accountName, accountEditRevision sql.NullString
+		var accountOrder sql.NullInt64
 		var hostEnabled, half sql.NullBool
 		var latest snapshotRow
 		if err := rows.Scan(&settings.Enabled, &settings.HomeEnabled, &settings.IntervalMinutes,
 			&legacyRevision, &id, &provider, &instance, &name, &hostEnabled, &half, &revision,
-			&editRevision, &accountID, &accountRevision, &accountName, &accountEditRevision,
+			&editRevision, &accountID, &accountRevision, &accountName, &accountEditRevision, &accountOrder,
 			&latest.attemptedAt, &latest.category, &latest.sampledAt,
 			&latest.remaining, &latest.used, &latest.total, &latest.unit); err != nil {
 			return Settings{}, fmt.Errorf("读取服务器剩余流量主机失败: %w", err)
@@ -713,6 +720,7 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 		settings.VPSRevision = legacyRevision.String
 		if _, seen := settings.accountRevisions[accountID.String]; accountID.Valid && !seen {
 			settings.accountRevisions[accountID.String] = accountRevision.String
+			accountOrders[accountID.String] = accountOrder.Int64
 			settings.Accounts = append(settings.Accounts, VPSAccount{
 				ID: accountID.String, Name: accountName.String, EditRevision: accountEditRevision.String,
 				CredentialConfigured: accountRevision.Valid,
@@ -741,6 +749,9 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 	if err := rows.Err(); err != nil {
 		return Settings{}, fmt.Errorf("读取服务器剩余流量设置失败: %w", err)
 	}
+	slices.SortFunc(settings.Accounts, func(a, b VPSAccount) int {
+		return cmp.Or(cmp.Compare(accountOrders[a.ID], accountOrders[b.ID]), cmp.Compare(a.ID, b.ID))
+	})
 	for _, definition := range s.catalog {
 		binding, exists := legacy[definition.ID]
 		if !exists {
