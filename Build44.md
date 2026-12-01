@@ -1,6 +1,6 @@
 # Build44.md — 整站备份、定时备份与 Setup 恢复
 
-> **文档状态**　2026-12-02，v1.0，待实施。本文将 Design9 v1.4 转为逐步构建和验收计划。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
+> **文档状态**　2026-12-02，v1.1。Step 0 基线、隔离原型和开工合同已核对，Step 1 待实施。本文以 Design9 v1.5 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
 >
 > **编写基线**　`beta` / `89c6a17`（本地标签 `v4.1.8-beta.1`），嵌入迁移至 `0004`。Design9 在 `8089edf` 记录的测试及 Build43 Step 6 的旧版升级和备份属于历史基线。开始施工时重新记录提交、迁移序列和镜像摘要。[Design9 基线](Design9.md#63-当前代码基线验证) · [Build43 Step 6](Build43.md#step-6-验收记录2026-12-01) · [当前迁移末尾](backend/migrations/0004_provider_traffic_usage.sql)
 >
@@ -12,7 +12,7 @@
 
 | Step | 构建交付 | Design9 依据 | 状态 |
 | --- | --- | --- | --- |
-| 0 | 施工基线、风险原型、容量实测和契约冻结 | §3、§6、§7、§8 | ☐ 未开始 |
+| 0 | 施工基线、风险原型、容量实测和契约冻结 | §3、§6、§7、§8 | ☑ 已验收，见 §6.1 |
 | 1 | 云流量主机与账号显式排序、前向迁移 | §2、§8.1 | ☐ 未开始 |
 | 2 | 受管业务文件、私有工作区与容量计算 | §2、§3.1、§8.3 | ☐ 未开始 |
 | 3 | 在线与维护快照、一致性协调 | §3、§8.1 | ☐ 未开始 |
@@ -50,7 +50,7 @@ node scripts/check-md-links.mjs Build44.md
 
 | 入口与现状 | 构建改动与回归边界 |
 | --- | --- |
-| 数据库存储与历史排序 | `store` 的正常 `Open` 启用 WAL、单连接及写事务语义。快照和候选预检各使用独立连接。现有主机和账号查询依赖隐式行号，先补显式顺序，再以备份验证升级和恢复分别保持 ID、顺序与读数归属。[store.go](backend/internal/store/store.go) · [主机设置查询](backend/internal/providertraffic/service.go) · [账号列表](backend/internal/providertraffic/accounts.go) |
+| 数据库存储与历史排序 | `store` 的正常 `Open` 启用 WAL、单连接及写事务语义。快照和候选预检各使用独立连接。先按管理读模型回填主机和账号的显式顺序，管理端的账号卡片和下拉框按同一顺序渲染并按 ID 保留编辑草稿。升级和恢复分别复验 ID、顺序及读数归属。[store.go](backend/internal/store/store.go) · [管理读模型](backend/internal/providertraffic/service.go) · [管理界面](frontend/src/components/settings/ProviderTrafficSettings.vue) |
 | 版本、图标和安装包 | 版本事务及其提交后回收、站点图标原地写入、安装包上传／删除、用户级联及清空共同参加快照协调。版本引用、公开路径和类型由各领域提供。恢复从数据库重建当前链接。[version.go](backend/internal/version/version.go) · [站点配置](backend/internal/config/admin.go) · [platform.go](backend/internal/platform/platform.go) · [用户管理](backend/internal/user/admin.go) · [dataclear.go](backend/internal/dataclear/dataclear.go) |
 | 进程、HTTP 和后台任务 | 主程序目前先开库，素材池定时服务和 HTTP 另有实例，云流量启动可自动触发。恢复日志须先于开库和应急判断。各入口注入同一个接管与快照协调状态，异步写入取自身业务周期内的准入。[main.go](backend/cmd/server/main.go) · [server.go](backend/internal/server/server.go) · [cron](backend/internal/cron) · [流量采集](backend/internal/providertraffic/collector.go) |
 | Setup、会话与 OIDC | 快速开始、OIDC Setup、首账号注册和恢复共用初始化互斥。`Issue`、`IssueTx` 和 `Parse` 统一迁移到会话专用签名上下文。普通 OIDC 登录保持现有流程，候选验证重用其协议层和绑定核对。[setup.go](backend/internal/setup/setup.go) · [user.go](backend/internal/user/user.go) · [auth.go](backend/internal/auth/auth.go) · [OIDC 回调](backend/internal/server/oidc.go) |
@@ -146,10 +146,10 @@ node scripts/check-md-links.mjs Build44.md Design9.md ExportRelated1.md
 
 - **目标**　现有主机与账号在升级、`VACUUM INTO` 和整站往返后保持稳定顺序及关联。
 - **前置条件**　Step 0 已冻结旧投影的顺序和迁移起点。
-- **产出文件与操作**　追加 `backend/migrations/0005_provider_traffic_display_order.sql`（迁移号以施工时的链尾为准）。修改 `backend/internal/providertraffic/accounts.go`、`service.go` 及读模型测试。跟踪 `snapshot.go` 和首页／设置 API 的顺序投影。现有迁移文件保持历史内容。
-- **参考流程**　`引用旧可见顺序回填显式值 → 在 TxImmediate 内为新增记录分配末尾位 → 读取按持久顺序投影 → 删除留下间隔 → 后续仅用确定的并列规则读取`。同事务新增账号和首主机分别取得各自范围的尾位；提供方分组先后沿用平台目录。
-- **验收标准**　空库、`0001–0003` 前缀及当前 `0004` 库可升级。用 ID 逆序、账号换绑、仅有账号、未配置凭据和多提供方案例比较升级前后列表，再删中间项、并发追加、执行快照并逐一核对。主机 ID、账号关联、密文、修订、最新读数、折半和开关保留。迁移失败回滚，重启重试幂等。首页读数仍归属原主机。
-- **验证命令**　共同门禁，以及 `(cd backend && go test -race -count=1 ./internal/store ./internal/providertraffic ./internal/server ./internal/dataclear)`。
+- **产出文件与操作**　追加 `backend/migrations/0005_provider_traffic_display_order.sql`（迁移号以施工时的链尾为准）。修改 `backend/internal/providertraffic/accounts.go`、`service.go`、`frontend/src/components/settings/ProviderTrafficSettings.vue` 及相关测试。跟踪 `snapshot.go` 和首页／设置 API 的顺序投影。现有迁移文件保持历史内容。
+- **参考流程**　按提供方目录分组并保留各组主机旧顺序。V.PS 账号使用管理 API 的旧投影顺序，未绑定账号按旧账号行顺序置前，已绑定账号按其最早绑定主机的旧行顺序排列。在 `TxImmediate` 内为新增账号和主机分别分配所在范围的末尾位。读取使用持久顺序及确定的并列规则。删除保留间隔，换绑或解绑保持账号位置。卡片和下拉框读取 API 顺序，保留既有可选资格、编辑草稿和冲突提示。
+- **验收标准**　空库、`0001–0003` 前缀及当前 `0004` 库可升级。用 ID 逆序、账号换绑、仅有账号、未配置凭据和多提供方案例比较升级前后列表，再删中间项、并发追加、执行快照并逐一核对。验收换绑后当前页、重载后卡片和下拉框的一致性，以及草稿未提交时的既有交互。主机 ID、账号关联、密文、修订、最新读数、折半和开关保留。迁移失败回滚，重启重试幂等。首页读数仍归属原主机。
+- **验证命令**　共同门禁，以及 `(cd backend && go test -race -count=1 ./internal/store ./internal/providertraffic ./internal/server ./internal/dataclear)`、`(cd frontend && npm test -- tests/provider-traffic.spec.ts tests/settings-view.spec.ts)`。
 
 ### Step 2 — 受管文件、私有工作区与空间预算
 
@@ -489,8 +489,50 @@ git diff --check
 | 人工与发布 | 用户实际确认、真实 OIDC 回调类别、发布工作流链接、镜像摘要、仍待授权或待验证内容 |
 | R31-01 | 随机密钥／非法 UTF-8 双封装往返，密文解密、原登录／下载、失败回滚及退役路径的证据链接 |
 
-遇到影响实际数据、既有可见行为或对外格式的冲突，先记录复现、受影响范围、可行选项和推荐理由，再由用户决定。出现未通过的快照一致性、持久回滚、OIDC-only 管理员验证、接管前远端写入、用户归属或密钥字节回归时，当前 Step 保持进行中；修复并复跑同一故障与联合门禁后再前进。初始计划阶段尚无本轮实施及验收记录。
+遇到影响实际数据、既有可见行为或对外格式的冲突，先记录复现、受影响范围、可行选项和推荐理由，再由用户决定。出现未通过的快照一致性、持久回滚、OIDC-only 管理员验证、接管前远端写入、用户归属或密钥字节回归时，当前 Step 保持进行中，修复并复跑同一故障与联合门禁后再前进。
+
+### 6.1 Step 0 验收记录（2026-12-02）
+
+施工基线为 `beta` / `05e0cdb95eb6247346fdf4e47bf5f43ed1fbbf22`，开始时与 `origin/beta` 一致且工作区干净，迁移链为 `0001–0004`。`v4.1.8-beta.1` 至该提交仅增加本构建文档。正式应用的旧版和候选镜像均使用 `linux/amd64` 清单，在 ARM64 Docker Desktop 上运行。隔离原型用 Go `1.26.11`、`CGO_ENABLED=0` 编译为 `linux/arm64`，以 `10001:10001` 运行。Docker Engine 29.10.1、Compose 5.8.1。原型脚本、日志和样本位于本机 `~/Library/Caches/vpn-sub-build44/step0-05e0cdb.7bqABruf/`。
+
+| 编号 | 基线和样本 | 观察结果 |
+| --- | --- | --- |
+| B44-0A | `v4.1.7` / `c107a1ff3405a6f0bd9722a67cdb8f201e906ec9`，GHCR 清单 `sha256:d8c9b1f0e3c0b4cc661a6c49937f6905fc9945a5a819a37e11440e87900026ab`。回退卷 `vpn-b44-s0-rollback` 由旧版合成归档准备。 | 旧镜像启动，健康检查与旧管理端登录和备份下载通过。`fixtures-v3/old-0003` 保存旧库、内容和版本链接。 |
+| B44-0B | `v4.1.8-beta.1` / `89c6a17188d04dfb724752d3640ffc63cf067673`，GHCR 清单 `sha256:c5b7f7a203c2c9ef5f75031c592ad52be85af34d053678916d93f4afde3ab22f`。源卷 `vpn-b44-s0-source`、目标卷 `vpn-b44-s0-target`，容器网络 `vpn-b44-s0` 为内部网络。[候选构建](https://github.com/AlcaProphet/VPN-Subscription-Management/actions/runs/46606881371) | Production 快速开始、管理员注册和登录、流量设置和安装包上传可用。空目标启动、切换原型改名后重启及 `/health` 均实测通过。未使用项目的生产容器或真实账号。 |
+| B44-0C | `fixtures-v3/` 下的 `candidate-0004`、`user-roles`、`oidc-only-shape`、迁移原样与改动预置、清空与应急副本、已配置零用户、文件残留、Dev、Production mock、迁移缺口与未来版。 | 复制 Build43 合成数据后核对迁移前缀和用户数，并用嵌入迁移生成各含 9 条代理组的预置样本。历史基线包含流量、内容版本和 Token。OIDC-only 样本用于数据形状核对，标准提供方协议、完整业务密文及 §5.1 的功能阶段样本按对应 Step 再验证。 |
+| B44-0D | 在候选镜像创建 A、B、C 三个合成账号，C 无主机。最早主机从 A 换绑到 B，A 成为未绑定账号。随后把第二台主机绑到 A，得到逆账号创建顺序的绑定。`order-final.log`、`service-order.log`。 | 换绑前 API、卡片和下拉框均为 C → A → B。首次换绑后 API 与下拉框为 A → C → B，当前卡片仍为 C → A → B，重载后卡片变为 A → C → B。第二次换绑且重载后，三处均为 C → B → A。`VPSAccounts` 返回 A → B → C，仓库调用者仅为测试。用户已确认按迁移时 API 顺序固定，重载、换绑和解绑均保持已有位置。 |
+| B44-0E | 通过候选管理 API 上传并用 ZIP CRC 核对 300 MiB 单文件，以及 300 + 300 + 64 MiB 多文件。使用实际 SQLite 3.53.3、内容 SHA-256、同卷候选和独立归档挂载。`valid-installers.log`、`valid-transfer.log`、`transfer-retry.log`、`keys.log`。 | 两组均完成明文和 age 原型写入、读取、字节核对及 SQLite 完整性和外键检查。`mode=ro` 可在真实 HTTP 并发时执行 `VACUUM INTO`，额外开启 `query_only` 时 SQLite 返回只读错误。随机密钥和含非法 UTF-8/NUL 的定向样本通过快照字节对照和现行业务解密。4 个工作线程共完成 2,019 次读取，另有 161 次设置写入，均为 `200`，最慢读取 114 ms。排空原型分别在 305 ms 完成和 85 ms 超时后恢复准入。同卷同步及改名原型为 23 ms。 |
+| B44-0F | `eof-cron.log`、`oidc.log`、`proxy-transfer.log`、`localops.log`、`ops-denied.log`、`drain.log`、`govulncheck.log`。 | 两个正常封装通过，拒绝缺一或两个 tar 零块、额外解压数据、gzip 截断／串接／尾随、age 截断／尾随和超出 scrypt 上限。嵌入时区数据可读，纽约夏令时跳过与两个回拨时刻吻合，闰日可预览。HTTPS 代理下浏览器走通同主机带前缀推导回调和明确根路径回调，旧主机因缺少绑定凭据返回 `403`，重复回调和跨源写也为 `403`。裸机与 `docker exec --user 10001:10001` 的本地操作原型通过，其他 UID 连接得到权限错误。 |
+
+#### 实测容量与代理
+
+| 样本 | 展开业务字节 | 明文包／age 包字节 | 固定 SQLite／文件 | 归档写入明文／age | 展开与核对明文／age |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 300 MiB 安装包及数据库 | 315,035,648 | 314,683,068／314,760,066 | 172 ms／590 ms | 8.27 s／6.65 s | 1.02 s／1.95 s |
+| 664 MiB 安装包合集及数据库 | 696,717,312 | 696,481,576／696,651,790 | 56 ms／3.36 s | 19.73 s／13.84 s | 3.33 s／5.70 s |
+
+归档最终改名与父目录同步为 1–3 ms，原型切换含目录同步及重开 SQLite。磁盘接收用时 0.69–2.19 s，SQLite 完整性和外键检查 9–60 ms。明文阶段进程峰值约 15 MiB，加密峰值 `279,276 KiB`，其中 scrypt `logN=18` 占主要部分。以多文件加密包为例，源工作区固定内容约 664.44 MiB，归档卷临时产物约 664.38 MiB，目标同时保留上传和解包约 1,329 MiB，另计 SQLite 临时空间和预留。多次实测之间有缓存和并发差异，阶段数值用于估算配置，正式作业性能在 Step 15 复验。
+
+业务卷和私有归档挂载的设备号实测不同。设备号相同的多个路径按同一份余额合算。业务命名卷与 Docker Desktop 宿主共享挂载的容量报告口径不同，表中峰值以创建文件的实际字节数计，阶段负载另记录可用空间。两个挂载均以应用 UID 实测可写、同步及各自在本设备内原子改名。限制为 8 MiB 的独立挂载拒绝须预留 32 MiB 的测试作业，未写入产物。拒绝后原站继续通过管理 API 读写。
+
+Nginx 1.30.8 原型使用 `client_max_body_size 1g`、`client_body_timeout 30s`、`proxy_request_buffering off`、`proxy_http_version 1.1`、`proxy_send_timeout 30s`、`proxy_read_timeout 60s`。约 664 MiB 的加密包经 HTTPS 代理流入校验原型用时 2.26 s，响应哈希一致。超过代理上限为 `413`，并行恢复上传为 `409`，状态查询仍为 `200`。空闲中断用缩短至 1 秒的代理测试路由复现。生产反代回调日志应省略查询参数。归档接收和浏览器下载使用专用传输超时。
+
+#### 施工参数与部署合同
+
+| 范围 | 冻结的首版参数和约束 |
+| --- | --- |
+| 传输与归档 | 恢复专用文件体上限 **1 GiB**，运行时再按目标可用空间下调。归档的有效展开文件总量上限 **2 GiB**，单个 SQLite 文件上限 **1 GiB**。最多 **100,000** 个文件／逻辑条目，规范相对路径最多 **1,024 UTF-8 字节**、每段 **255 字节**，清单最多 **16 MiB**。扩展元数据累计最多 **8 MiB**、单项 **64 KiB**，age 头最多 **16 KiB**。tar 头、填充、清单和扩展元数据另计入原始展开流 **128 MiB** 的额外预算。导出同样校验产物和展开限制，超限可查询原因。精确字节布局和读写负例在 Step 4 冻结。 |
+| 磁盘与处理时间 | 业务卷保留 **256 MiB**，独立归档卷额外保留 **128 MiB**，同设备合算阶段峰值和预留。生成前预算快照数据库、SQLite 临时空间、固定文件、产物和发布记录。恢复预算接收、展开、SQLite 临时空间和切换记录，已存在的旧数据通过可用空间体现。排空 **30 秒**，排空后固定快照最多 **60 秒**。SQLite 预检上下文 **60 秒**、忙等待最多 **5 秒**，独立 `mode=ro` 连接执行完整性、结构和外键校验。长作业分阶段复核预算。 |
+| 并发和传输进度 | 每实例 **1 个快照作业**、空目标 **1 个恢复操作和 1 条活动上传**、最多 **1 个 scrypt 计算**。同一 IP 的操作码兑换 **5 次／分钟**、上传发起 **3 次／5 分钟**。上传无进度最多 **30 秒**，持续传输的 **60 秒** 窗口平均至少 **64 KiB/s**，单次上传最多 **3 小时**。状态查询可独立用于恢复反馈。 |
+| 权限与期限 | 开窗 **4 小时**，操作码 **10 分钟**、一次兑换；操作写授权最长到当前窗口结束，重授权更新同一操作。OIDC 状态 **10 分钟**、提交证明 **5 分钟**，终态查询 **30 分钟**，下载交接票据 **60 秒**，手动产物 **24 小时**。Setup 使用 HTTPS 同源与受信反代边界。Cookie 为 host-only、HttpOnly，使用 Secure 和 SameSite=Lax；操作凭据限定实际外部 Setup 路径，候选 OIDC 状态须覆盖最终回调路径。显式回调沿用当前真实路由，带前缀的推导回调在反代剥前缀后到达该路由。跨主机在最终地址重新取得操作授权。 |
+| 部署者入口 | 计划随 `/server` 交付 `restore open`、`restore issue`、`restore reauthorize`、`restore close`。裸机用服务用户调用 `./server restore <动作>`；Compose 默认身份用 `docker compose exec --user 10001:10001 vpn-sub /server restore <动作>`，自定义身份使用实际业务 UID/GID。独立私有目录 `0700`，运维 socket 限制同一身份。运行中的服务在初始化互斥内受理，操作码仅交付到受限命令的标准输出。Step 7 验证实际命令、持久授权和重启。 |
+| age、Cron 与 IANA | `filippo.io/age v1.4.0`，scrypt 生成与接收上限均为 `logN=18`，使用标准 age v1 密码收件人。`github.com/robfig/cron/v3 v3.0.1` 的五段解析，拒绝秒字段、描述符和行内时区，时区由独立字段指定。以 Go `time/tzdata` 随服务二进制提供 IANA 数据。预览最多未来 **5 次**、向前最多 **5 年**，当窗内不足时按实际数量返回。保留 **1–365 天**。预览和调度共用规则，回拨后的第二次分钟即使遇到停机仍跳过。依赖引入后按所属 Step 复跑模块校验、`govulncheck`、编译与最小镜像 smoke。[age 版本](https://github.com/FiloSottile/age/releases/tag/v1.4.0) · [Cron 版本](https://github.com/robfig/cron/releases/tag/v3.0.1) · [Go 时区数据](https://pkg.go.dev/time/tzdata) |
+
+#### 开工判定
+
+Step 0 的指定后端并发测试 7 包通过，前端 4 个文件共 40 项通过。隔离原型 `go mod verify` 和 Linux ARM64 `govulncheck` 通过。Build44 v1.1 与 Design9 v1.5 已同步用户确认的排序和依赖前置，Step 1 可按 `0004 → 0005` 开工。SQLite 受管文件一致性、上传、持久授权、候选真实登录和故障回滚由各所属 Step 落地，原型指标用于对应实现和工程验收。R31-01、Build43 真实平台验收及发布状态沿各自记录跟踪。
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-12-02 | 根据 Design9 v1.4、ExportRelated1 v1.6 和 Build28、Build31、Build43 的执行结构建立 Step 0–16、实施合同和联合验收矩阵。 |
+| v1.1 | 2026-12-02 | 记录 Step 0 实测、首次容量和部署参数，冻结 Step 1 的管理 API 回填口径及账号卡片与下拉框顺序。 |
