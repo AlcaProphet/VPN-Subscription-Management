@@ -75,7 +75,7 @@ describe('首页平台卡片三态渲染', () => {
     mockMe.mockResolvedValue({ id: 1, username: 'u1', email: 'u1@x.com', role: 'user', group_id: 1, status: 'active', user_source: 'local' })
     mockUpdated.mockResolvedValue({ updated_at: '2026-08-07T10:00:00Z' })
     mockSummary.mockResolvedValue({ traffic: { unlimited: true }, home_rule: null })
-    mockProviderTraffic.mockResolvedValue({ list: [], total: 0 })
+    mockProviderTraffic.mockResolvedValue({ usage: [] })
   })
 
   it('ready 卡片显示订阅名与操作按钮；流量卡与分流规则卡可见', async () => {
@@ -171,10 +171,11 @@ describe('首页平台卡片三态渲染', () => {
   it('服务器剩余流量卡片位于顶部摘要区下方、平台列表上方', async () => {
     mockHome.mockResolvedValue([readyCard])
     mockProviderTraffic.mockResolvedValue({
-      list: [{
-        provider: 'kiwivm', status: 'ok', remaining: 180.41, unit: 'GiB', sampled_at: '2026-11-24T02:15:00Z',
+      usage: [{
+        provider: 'kiwivm', provider_label: '搬瓦工', host_id: 'host1', name: '主机一', status: 'ok',
+        half_remaining: false, paused: false,
+        latest_success: { remaining: 180.41, unit: 'GiB', sampled_at: '2026-11-24T02:15:00Z' },
       }],
-      total: 1,
     })
     const auth = useAuthStore()
     auth.setSession('tok', { id: 1, username: 'u1', email: 'u1@x.com', role: 'user', group_id: 1, status: 'active', user_source: 'local' })
@@ -215,8 +216,11 @@ describe('首页平台卡片三态渲染', () => {
     }
     mockHome.mockResolvedValue([readyCard])
     mockProviderTraffic.mockResolvedValue({
-      list: [{ provider: 'vps', status: 'ok', remaining: 5.5, unit: 'GB', sampled_at: '2026-11-24T02:15:00Z' }],
-      total: 1,
+      usage: [{
+        provider: 'vps', provider_label: 'V.PS', host_id: 'host2', name: '主机二', status: 'ok',
+        half_remaining: false, paused: false,
+        latest_success: { remaining: 5.5, unit: 'GB', sampled_at: '2026-11-24T02:15:00Z' },
+      }],
     })
     const auth = useAuthStore()
     auth.setSession('tok', { id: 1, username: 'u1', email: 'u1@x.com', role: 'user', group_id: 1, status: 'active', user_source: 'local' })

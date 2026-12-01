@@ -10,8 +10,8 @@
 | 1 | 平台目录和适配器归口 | ☑ 已验收（2026-11-30） |
 | 2 | 账号、主机、最新快照和前向迁移 | ☑ 已验收（2026-11-30） |
 | 3 | 账号续期、采集周期、手动任务和结果写回 | ☑ 已验收（2026-11-30） |
-| 4 | 新管理接口、旧接口兼容及首页数据合同 | ☐ 未开始 |
-| 5 | 管理设置和成员首页 | ☐ 未开始 |
+| 4 | 新管理接口、旧接口兼容及首页数据合同 | ☑ 已验收（2026-12-01） |
+| 5 | 管理设置和成员首页 | ☑ 已验收（2026-12-01） |
 | 6 | 联合回归、隔离容器升级与回退 | ☐ 未开始 |
 | 7 | 两家真实平台对账和发布验收 | ☐ 未开始 |
 
@@ -122,6 +122,26 @@ Step 0 已将新主机默认停用、立即采集异步受理和双真实 V.PS �
 - **参考流程**　旧写路径在鉴权后统一返回 `409` 和刷新提示，包括原始按平台路径、总开关、Build42 主机及账号路径和立即采集。保留现有两个 GET 的兼容字段，另增正式版状态及最近成功快照。旧首页 `list/total` 沿用原采集关闭时的空列表语义，正式版暂停数据由新增字段读取。关闭首页展示时两种投影均无追踪数据。旧单账号字段仅投影迁移账号。
 - **验收标准**　逐条复验旧写含合法载荷和过期修订时都无业务写入、无任务受理、无上游请求。旧版页面成功、失败、等待和停采均可解析。新旧首页访问覆盖未登录、禁用用户、基础模式、Setup 和应急态。普通成员只能读取允许的首页投影，账号、实例 ID、详细诊断、修订和凭据状态只在管理员授权后返回。对新增路由验证 `401`、`403`、`409`、`413` 与 `no-store`，响应及日志中检查凭据和原始上游错误。手动任务读写回归覆盖重复点击和配置变化后的迟到响应。
 - **验证命令**　共同门禁及 `(cd backend && go test -race -count=1 ./internal/server ./internal/providertraffic)`。
+
+#### 正式版接口合同
+
+新版管理路径以下表中的 `/v2` 为相对路径，挂在 `/api/admin/settings/provider-traffic` 下。除采集受理返回 HTTP `202` 外，成功响应返回 HTTP `200`，沿用 `{code: 0, data: ...}`。
+
+| 方法及相对路径 | 请求与返回 |
+| --- | --- |
+| `PUT /v2` | 提交 `enabled`、`home_enabled` 和整分钟 `interval_minutes`，返回已提交设置。 |
+| `POST /v2/hosts/:provider` | 提交 `name`、`instance_id`、`half_remaining`，搬瓦工提交 `credential`，V.PS 提交已有的 `account_id`。返回设置，新主机以停用状态保存。 |
+| `PUT /v2/hosts/:provider/:host` | 提交主机字段、`enabled` 和当前 `revision`。同一搬瓦工实例省略凭据时保留原值。V.PS 省略 `account_id` 时保留当前关联。 |
+| `DELETE /v2/hosts/:provider/:host` | 提交 `{revision}`，返回解绑后的设置。 |
+| `POST /v2/accounts/vps` | 提交账号 `name`、`credential` 及 `host` 对象。`host` 包含 `name`、`instance_id`、`half_remaining`，该账号和首台停用主机一起提交。 |
+| `PUT /v2/accounts/vps/:account` | 提交账号 `name`、当前 `revision`，换证时附 `credential`。返回设置。 |
+| `DELETE /v2/accounts/vps/:account` | 提交 `{revision}`，仍有主机绑定时返回 `409`，删除成功返回设置。 |
+| `POST /v2/hosts/:provider/:host/refresh` | 提交 `{revision}`。受理后返回 `id`、`host_id`、`provider`、`revision` 和 `status`。同一主机、同一修订的在途任务可复用。 |
+| `GET /v2/hosts/:provider/:host/refresh/:task?revision=…` | 按任务标识、平台、主机及受理时的修订读取，任一项不匹配时返回 `404`。状态为 `queued`、`running`、`succeeded`、`failed` 或 `discarded`。成功时附已提交的 `result` 和 `latest_success`。失败时附安全结果提示。 |
+
+管理端 GET 沿用原路径和 `providers`、`hosts[].result`、`vps_account`，增补 `home_enabled`、`interval_minutes`、`min_interval_minutes`、`max_interval_minutes`、`catalog` 和 `accounts`。主机增补 `account_id`、`status`、`attempted_at`、`error_category`、`latest_success`。`vps_account` 只显示迁移账号的凭据状态与旧式修订。
+
+成员首页 GET 沿用 `/api/home/provider-traffic`。原 `list/total` 在采集暂停时为空。新增 `usage` 含平台名称、主机显示字段、最近状态、`paused` 和 `latest_success`。关闭首页展示时，两组列表均为空。`latest_success` 有样本时含 `remaining`、`unit`、`sampled_at`，在支持的平台还包含 `used`、`total`。折半仅作用于展示余量。
 
 ### Step 5 — 管理设置与成员首页
 
@@ -279,6 +299,28 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 
 修复后，共同门禁和 `go run ./cmd/errgate` 通过。`providertraffic`、`store`、`backup`、`config`、`dataclear`、`server` 的 `-race -count=1` 均通过。调度、手动任务、V.PS 续期及修订相关用例通过 `-race -count=10`。前端四个定向套件共 77 项测试通过，构建仍报告一个超过 600 kB 的分块。Step 2 和 Step 3 本地复核通过。
 
+### Step 4 验收记录（2026-12-01）
+
+| 检查 | 结果 |
+| --- | --- |
+| 提交与范围 | 执行基线为 `beta` / `a6e34562456311559bc61bcb122c06ac68b16e0a`，开始时工作树干净，交付位于本地工作树。正式写入使用 `/v2`，原有两个 GET 提供增量投影。[正式版接口合同](#正式版接口合同) |
+| 旧入口 | 逐条复验 10 条方法与路径组合。游客与成员收到 `401`／`403`，管理员提供合法载荷或过期修订均收到 `409` 和刷新提示。数据库设置、绑定修订及快照一致，未受理任务，模拟上游请求数为零。迁移账号投影保留，旧等待、成功零值及失败字段可读。[HTTP 回归](backend/internal/server/provider_traffic_test.go) |
+| 正式管理 | 双开关、周期边界、新主机默认停用、V.PS 账号与首台主机的原子写入、使用已有账号、换绑、账号换证修订及删除的 HTTP 验证通过。覆盖实时角色、停用会话、基础模式、Setup、高级模式、应急态、两类 `413` 和 `no-store`。合成凭据、密文及原始上游错误未出现在响应或日志。 |
+| 任务和首页 | 合成 KiwiVM 请求覆盖 `202`、任务排队与运行、重复点击去重、原修订查询、请求取消后继续采集、上游拒绝凭据、成功零值及配置变化后丢弃迟到结果。失败和暂停时正式首页保留上次成功值及原采集时间。关闭展示和停用主机后，兼容与正式首页均移除对应数据。成员首页未返回管理诊断、账号、实例 ID、修订或凭据状态。 |
+| 验证 | `go build ./...`、`go vet ./...`、`go test ./...`、`go run ./cmd/errgate` 和 `go test -race -count=1 ./internal/server ./internal/providertraffic` 通过。旧写入口和任务时序用例追加 `go test -race ./internal/server -run '^TestProviderTraffic(TasksAndHomeSnapshots\|LegacyWritesAreInert)$' -count=10`，通过。前端 `npm run build` 和 `npm test -- --run` 通过，53 个文件共 526 项。Vite 报告一个 641.89 kB 分块（gzip 后 211.10 kB）。文档链接检查和 `git diff --check` 通过。 |
+| 后续验收 | Step 5 接入管理设置与成员首页。浏览器、隔离容器和真实平台验证按后续步骤记录。 |
+
+### Step 5 验收记录（2026-12-01）
+
+| 检查 | 结果 |
+| --- | --- |
+| 基线与范围 | `beta` / `a6e34562456311559bc61bcb122c06ac68b16e0a`，以含 Step 4 未提交后端实现及验收记录的工作树为起点。本步交付设置页、成员首页、前端回归与文档。 |
+| 管理端浏览器 | Chrome 连接临时 SQLite、真实站内 HTTP 路由和模拟上游。自动采集开启时，通过统一入口保存搬瓦工主机、新建 V.PS 账号及首台主机、为另一台 V.PS 主机选择已有账号。三台均保存为停用，两家模拟上游请求数均为 0。另行启用后自动显示首次成功或失败。模拟搬瓦工首采期间提交立即采集，界面依次显示排队、采集中和更新失败。周期、账号和另一台主机的草稿及父页未保存提示均保留。 |
+| 轮询与草稿 | 管理端有首采等待或手动任务时每 1.5 秒读取站内状态，其余时间每 15 秒更新。任务读取绑定平台、主机和受理修订，终态后读取已提交的设置快照，离开设置页取消在途读取。回归验证换证后修订冲突保留主机草稿、解除绑定与删除账号的确认、迟到响应和站内冲突。成员首页继续每分钟独立读取。 |
+| 成员首页与手机 | 390 px Chrome 分别操作管理设置并查看成员首页，目视核对两张卡片，检查无横向溢出。验证平台分组、GiB 和 GB、合法零值、折半标识、搬瓦工已用与总量、首次失败、保留原时间的刷新失败与暂停，以及关闭展示后隐藏。用户流量卡和规则仍可访问。关联订阅卡、用户流量卡独立性及每分钟刷新另有 [首页回归](frontend/tests/home-view.spec.ts) 和 [组件回归](frontend/tests/provider-traffic.spec.ts)。 |
+| 验证 | 后端 `go build ./...`、`go vet ./...`、`go test ./...` 通过，`go test -race -count=1 ./internal/server ./internal/providertraffic` 及账号与任务 HTTP 定向复验通过。前端定向 50 项、全量 53 个文件 499 项通过，`npm run build` 通过，Vite 仍提示一个 641.89 kB 分块。文档链接检查及 `git diff --check` 通过。 |
+| 后续验收 | Step 6 负责隔离容器联合回归、升级和回退，Step 7 负责真实平台对账及发布门禁。 |
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-11-30 | 根据 Design8、构建前研究和用户确认，建立 Step 0～7 的构建与发布验收计划。 |
@@ -288,3 +330,5 @@ Step 6 使用独立数据卷。只需数据库操作的容器使用 `--network n
 | v1.4 | 2026-11-30 | Step 2 本地验收通过，记录正式迁移、账号与快照、配置覆盖、清空和备份证据。 |
 | v1.5 | 2026-11-30 | Step 3 本地验收通过，记录调度、账号续期、手动任务及快照回写。 |
 | v1.6 | 2026-11-30 | 复核 Step 2 的前向迁移，修复 Step 3 的启动调度顺序和无主机 V.PS 账号缓存。 |
+| v1.7 | 2026-12-01 | Step 4 本地验收通过，记录正式版 HTTP 合同、旧写拦截与首页兼容投影。 |
+| v1.8 | 2026-12-01 | Step 5 本地验收通过，记录正式版管理设置、成员首页和隔离浏览器验证。 |

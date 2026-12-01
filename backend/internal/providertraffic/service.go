@@ -85,14 +85,15 @@ type Settings struct {
 	IntervalMinutes  int
 	Providers        []ProviderBinding
 	Hosts            []ProviderBinding
+	Accounts         []VPSAccount
 	VPSRevision      string
 	accountRevisions map[string]string
 }
 
 const (
 	defaultIntervalMinutes = 15
-	minIntervalMinutes     = 5
-	maxIntervalMinutes     = 1440
+	MinIntervalMinutes     = 5
+	MaxIntervalMinutes     = 1440
 )
 
 type hostKey struct {
@@ -211,7 +212,7 @@ func (s *Service) SaveSiteSettings(ctx context.Context, enabled, homeEnabled boo
 }
 
 func (s *Service) saveSiteSettings(ctx context.Context, enabled, homeEnabled bool, intervalMinutes int) (settingsChange, error) {
-	if intervalMinutes < minIntervalMinutes || intervalMinutes > maxIntervalMinutes {
+	if intervalMinutes < MinIntervalMinutes || intervalMinutes > MaxIntervalMinutes {
 		return settingsChange{}, ErrInvalidInterval
 	}
 	return s.changeSettings(ctx, func(tx *sql.Tx) error {
@@ -677,6 +678,7 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 		IntervalMinutes:  defaultIntervalMinutes,
 		Providers:        make([]ProviderBinding, 0, len(s.catalog)),
 		Hosts:            []ProviderBinding{},
+		Accounts:         []VPSAccount{},
 		accountRevisions: make(map[string]string),
 	}
 	hosts := make(map[Provider][]ProviderBinding, len(s.catalog))
@@ -684,31 +686,37 @@ func (s *Service) readSettings(ctx context.Context, q rowQuerier) (Settings, err
 	// 账号修订与主机来自同一个数据库快照，未绑定主机的账号也保留在结果中。
 	rows, err := q.QueryContext(ctx, `SELECT s.enabled, s.home_enabled, COALESCE(s.interval_minutes, ?),
 		legacy.credential_revision, h.id, h.provider, h.instance_id, h.name, h.enabled,
-		h.half_remaining, h.revision, h.edit_revision, a.id, a.credential_revision,
+		h.half_remaining, h.revision, h.edit_revision, a.id, a.credential_revision, a.name, a.edit_revision,
 		l.attempted_at, l.error_category, l.sampled_at, l.remaining, l.used, l.total, l.unit
 		FROM provider_traffic_settings s
 		LEFT JOIN (provider_traffic_hosts h FULL OUTER JOIN provider_traffic_accounts a ON a.id = h.account_id)
 			ON COALESCE(h.settings_id, a.settings_id) = s.id
 		LEFT JOIN provider_traffic_accounts legacy ON legacy.id = ?
 		LEFT JOIN provider_traffic_latest l ON l.host_id = h.id AND l.binding_revision = h.revision
-		WHERE s.id = 1 ORDER BY h.rowid`, defaultIntervalMinutes, legacyVPSAccountID)
+		WHERE s.id = 1 ORDER BY h.rowid, a.rowid`, defaultIntervalMinutes, legacyVPSAccountID)
 	if err != nil {
 		return Settings{}, fmt.Errorf("读取服务器剩余流量设置失败: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var legacyRevision, id, provider, instance, name, revision, editRevision, accountID, accountRevision sql.NullString
+		var accountName, accountEditRevision sql.NullString
 		var hostEnabled, half sql.NullBool
 		var latest snapshotRow
 		if err := rows.Scan(&settings.Enabled, &settings.HomeEnabled, &settings.IntervalMinutes,
 			&legacyRevision, &id, &provider, &instance, &name, &hostEnabled, &half, &revision,
-			&editRevision, &accountID, &accountRevision, &latest.attemptedAt, &latest.category, &latest.sampledAt,
+			&editRevision, &accountID, &accountRevision, &accountName, &accountEditRevision,
+			&latest.attemptedAt, &latest.category, &latest.sampledAt,
 			&latest.remaining, &latest.used, &latest.total, &latest.unit); err != nil {
 			return Settings{}, fmt.Errorf("读取服务器剩余流量主机失败: %w", err)
 		}
 		settings.VPSRevision = legacyRevision.String
-		if accountID.Valid {
+		if _, seen := settings.accountRevisions[accountID.String]; accountID.Valid && !seen {
 			settings.accountRevisions[accountID.String] = accountRevision.String
+			settings.Accounts = append(settings.Accounts, VPSAccount{
+				ID: accountID.String, Name: accountName.String, EditRevision: accountEditRevision.String,
+				CredentialConfigured: accountRevision.Valid,
+			})
 		}
 		if !id.Valid {
 			continue

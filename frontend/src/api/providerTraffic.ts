@@ -1,127 +1,151 @@
-// api/providerTraffic.ts：基础模式服务器剩余流量站内接口与固定展示常量（Build41 Step 5）。
-// 封装站内流量接口，折半与 Token 续期由后端处理。
 import { http } from './request'
 
-export type Provider = 'kiwivm' | 'vps'
 export type ProviderTrafficStatus = 'waiting' | 'ok' | 'error'
 
-export interface ProviderTrafficResult {
-  provider: Provider
-  host_id?: string
-  name?: string
-  half_remaining?: boolean
+export interface ProviderTrafficSample {
+  remaining: number
+  used?: number
+  total?: number
+  unit: string
+  sampled_at: string
+}
+
+export interface ProviderTrafficPlatform {
+  id: string
+  label: string
+  instance_label: string
+  credential_label: string
+  credential_scope: 'host' | 'account'
+  metrics: { remaining: boolean; used: boolean; total: boolean }
+}
+
+export interface ProviderTrafficSite {
+  enabled: boolean
+  home_enabled: boolean
+  interval_minutes: number
+}
+
+export interface ProviderTrafficSettings extends ProviderTrafficSite {
+  available: boolean
+  min_interval_minutes: number
+  max_interval_minutes: number
+  catalog: ProviderTrafficPlatform[]
+  hosts: ProviderTrafficHost[]
+  accounts: ProviderTrafficAccount[]
+}
+
+interface ProviderTrafficResult {
   status: ProviderTrafficStatus
-  remaining?: number
-  unit?: string
-  sampled_at?: string
   message?: string
   hint?: string
 }
 
-export interface ProviderTrafficBinding {
-  provider: Provider
-  enabled: boolean
-  instance_id: string | null
-  revision: string | null
-  credential_configured: boolean
-  result: ProviderTrafficResult | null
-}
-
-export interface ProviderTrafficSettings {
-  available: boolean
-  enabled: boolean
-  providers: ProviderTrafficBinding[]
-  hosts?: ProviderTrafficHost[]
-  vps_account?: ProviderTrafficAccount
-}
-
-export interface ProviderTrafficHost extends ProviderTrafficBinding {
+export interface ProviderTrafficHost {
   id: string
-  name: string
-  half_remaining: boolean
-  instance_id: string
+  provider: string
   revision: string
+  name: string
+  enabled: boolean
+  instance_id: string
+  half_remaining: boolean
+  credential_configured: boolean
+  account_id?: string
+  status: ProviderTrafficStatus
+  attempted_at?: string
+  error_category?: string
+  result: ProviderTrafficResult | null
+  latest_success: ProviderTrafficSample | null
 }
 
 export interface ProviderTrafficAccount {
-  configured: boolean
+  id: string
+  provider: string
+  name: string
   revision: string
+  credential_configured: boolean
+}
+
+export interface ProviderTrafficHomeRow {
+  host_id: string
+  name: string
+  provider: string
+  provider_label: string
+  half_remaining: boolean
+  status: ProviderTrafficStatus
+  paused: boolean
+  latest_success: ProviderTrafficSample | null
 }
 
 export interface ProviderTrafficHome {
-  list: ProviderTrafficResult[]
-  total: number
+  usage: ProviderTrafficHomeRow[]
 }
 
-export interface ProviderTrafficBindingPayload {
-  enabled: boolean
-  instance_id: string
-  revision: string | null
-  credential?: string
-}
-
-export interface ProviderTrafficHostPayload extends ProviderTrafficBindingPayload {
+export interface ProviderTrafficHostFields {
   name: string
+  instance_id: string
   half_remaining: boolean
 }
 
-// 两家固定展示顺序与名称；后端同样固定返回该顺序。
-export const PROVIDER_TRAFFIC_PROVIDERS = ['kiwivm', 'vps'] as const
-export const PROVIDER_TRAFFIC_LABELS: Record<Provider, string> = {
-  kiwivm: '搬瓦工',
-  vps: 'V.PS',
+interface HostBinding extends ProviderTrafficHostFields {
+  credential?: string
+  account_id?: string
 }
-// 首页停留时的只读刷新周期（Design7 §四）。
+
+interface AccountFields {
+  name: string
+  credential: string
+}
+
+export interface ProviderTrafficTask {
+  id: string
+  host_id: string
+  provider: string
+  revision: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'discarded'
+  result?: ProviderTrafficResult
+  latest_success?: ProviderTrafficSample
+}
+
+const settingsPath = '/admin/settings/provider-traffic'
+const writePath = `${settingsPath}/v2`
+const hostPath = (provider: string, id: string) =>
+  `${writePath}/hosts/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`
+const accountPath = `${writePath}/accounts/vps`
+
 export const PROVIDER_TRAFFIC_POLL_INTERVAL_MS = 60_000
-// 仅手动采集使用更长超时，覆盖 V.P.S 最慢的两次上游请求和本地处理；全局默认仍为 15 秒。
-export const PROVIDER_TRAFFIC_REFRESH_TIMEOUT_MS = 25_000
 
 export const getHomeProviderTraffic = () =>
-  http.get<any, ProviderTrafficHome>('/home/provider-traffic')
+  http.get<unknown, ProviderTrafficHome>('/home/provider-traffic')
 
-export const getProviderTrafficSettings = () =>
-  http.get<any, ProviderTrafficSettings>('/admin/settings/provider-traffic')
+export const getProviderTrafficSettings = (signal?: AbortSignal) =>
+  http.get<unknown, ProviderTrafficSettings>(settingsPath, { signal })
 
-export const saveProviderTrafficEnabled = (enabled: boolean) =>
-  http.put<any, ProviderTrafficSettings>('/admin/settings/provider-traffic', { enabled })
+export const saveProviderTrafficSite = (payload: ProviderTrafficSite) =>
+  http.put<unknown, ProviderTrafficSettings>(writePath, payload)
 
-export const saveProviderTrafficBinding = (provider: Provider, payload: ProviderTrafficBindingPayload) =>
-  http.put<any, ProviderTrafficSettings>(`/admin/settings/provider-traffic/${provider}`, payload)
+export const createProviderTrafficHost = (provider: string, payload: HostBinding) =>
+  http.post<unknown, ProviderTrafficSettings>(`${writePath}/hosts/${encodeURIComponent(provider)}`, payload)
 
-// 解绑按冻结合同携带 JSON 请求体；Axios 使用 config.data 发送 DELETE body。
-export const deleteProviderTrafficBinding = (provider: Provider, revision: string) =>
-  http.delete<any, ProviderTrafficSettings>(`/admin/settings/provider-traffic/${provider}`, {
-    data: { revision },
-  })
+export const saveProviderTrafficHost = (provider: string, id: string, payload: HostBinding & { enabled: boolean; revision: string }) =>
+  http.put<unknown, ProviderTrafficSettings>(hostPath(provider, id), payload)
 
-// 仅采集当前已保存的指定绑定修订；HTTP 200 的平台 error 也通过此接口正常返回。
-export const refreshProviderTraffic = (provider: Provider, revision: string) =>
-  http.post<any, ProviderTrafficResult>(
-    `/admin/settings/provider-traffic/${provider}/refresh`,
-    { revision },
-    { timeout: PROVIDER_TRAFFIC_REFRESH_TIMEOUT_MS },
+export const deleteProviderTrafficHost = (provider: string, id: string, revision: string) =>
+  http.delete<unknown, ProviderTrafficSettings>(hostPath(provider, id), { data: { revision } })
+
+export const createProviderTrafficAccountWithHost = (payload: AccountFields & { host: ProviderTrafficHostFields }) =>
+  http.post<unknown, ProviderTrafficSettings>(accountPath, payload)
+
+export const saveProviderTrafficAccount = (id: string, payload: { name: string; revision: string; credential?: string }) =>
+  http.put<unknown, ProviderTrafficSettings>(`${accountPath}/${encodeURIComponent(id)}`, payload)
+
+export const deleteProviderTrafficAccount = (id: string, revision: string) =>
+  http.delete<unknown, ProviderTrafficSettings>(`${accountPath}/${encodeURIComponent(id)}`, { data: { revision } })
+
+export const refreshProviderTrafficHost = (provider: string, id: string, revision: string) =>
+  http.post<unknown, ProviderTrafficTask>(`${hostPath(provider, id)}/refresh`, { revision })
+
+export const getProviderTrafficTask = (task: ProviderTrafficTask, signal: AbortSignal) =>
+  http.get<unknown, ProviderTrafficTask>(
+    `${hostPath(task.provider, task.host_id)}/refresh/${encodeURIComponent(task.id)}`,
+    { params: { revision: task.revision }, signal },
   )
-
-const hostPath = (provider: Provider, id = '') =>
-  `/admin/settings/provider-traffic/hosts/${provider}${id ? `/${encodeURIComponent(id)}` : ''}`
-
-export const saveProviderTrafficHost = (provider: Provider, id: string, payload: ProviderTrafficHostPayload) =>
-  id
-    ? http.put<any, ProviderTrafficSettings>(hostPath(provider, id), payload)
-    : http.post<any, ProviderTrafficSettings>(hostPath(provider), payload)
-
-export const deleteProviderTrafficHost = (provider: Provider, id: string, revision: string) =>
-  http.delete<any, ProviderTrafficSettings>(hostPath(provider, id), { data: { revision } })
-
-export const refreshProviderTrafficHost = (provider: Provider, id: string, revision: string) =>
-  http.post<any, ProviderTrafficResult>(`${hostPath(provider, id)}/refresh`, { revision }, {
-    timeout: PROVIDER_TRAFFIC_REFRESH_TIMEOUT_MS,
-  })
-
-const vpsAccountPath = '/admin/settings/provider-traffic/accounts/vps'
-
-export const saveProviderTrafficVPSAccount = (revision: string, credential: string) =>
-  http.put<any, ProviderTrafficSettings>(vpsAccountPath, { revision, credential })
-
-export const deleteProviderTrafficVPSAccount = (revision: string) =>
-  http.delete<any, ProviderTrafficSettings>(vpsAccountPath, { data: { revision } })

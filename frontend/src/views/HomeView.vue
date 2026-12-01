@@ -224,7 +224,7 @@ const custom = (card: PlatformCard) => card.status === 'custom'
         </div>
       </template>
 
-      <!-- 服务器剩余流量：顶部摘要区下方、订阅平台列表上方；组件独立请求与轮询。 -->
+      <!-- 云服务商流量独立于顶部用户流量卡，从成员首页接口轮询。 -->
       <ProviderTrafficCard />
 
       <template v-if="!loading">

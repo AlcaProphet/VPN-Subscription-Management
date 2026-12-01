@@ -19,11 +19,13 @@ type LatestSnapshot struct {
 // UsageResult 是可向成员展示的本地流量状态。
 type UsageResult struct {
 	Provider      Provider
+	ProviderLabel string
 	HostID        string
 	Name          string
 	Paused        bool
 	HalfRemaining bool
 	Status        ResultStatus
+	Message       string
 	SampledAt     time.Time
 	Sample        *TrafficSample
 }
@@ -42,14 +44,16 @@ func (c *Collector) UsageResults(ctx context.Context) ([]UsageResult, error) {
 		if !binding.Enabled {
 			continue
 		}
+		definition, _ := c.svc.catalog.lookup(binding.Provider)
 		result := UsageResult{
-			Provider: binding.Provider, HostID: binding.ID, Name: binding.Name, Paused: !settings.Enabled,
+			Provider: binding.Provider, ProviderLabel: definition.Label, HostID: binding.ID, Name: binding.Name, Paused: !settings.Enabled,
 			HalfRemaining: binding.HalfRemaining, Status: ResultWaiting,
 		}
 		if latest := binding.Latest; latest != nil {
 			result.Status = ResultOK
 			if latest.ErrorCategory != "" {
 				result.Status = ResultError
+				result.Message = latest.ErrorCategory.Message()
 			}
 			result.SampledAt, result.Sample = latest.SampledAt, latest.Sample
 			if binding.HalfRemaining && result.Sample != nil {

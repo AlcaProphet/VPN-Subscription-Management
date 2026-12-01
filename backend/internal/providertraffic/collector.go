@@ -31,6 +31,8 @@ type Result struct {
 	Provider      Provider
 	Status        ResultStatus
 	Remaining     float64
+	Used          *float64
+	Total         *float64
 	Unit          string
 	SampledAt     time.Time
 	Message       string
@@ -459,6 +461,7 @@ func resultForAttempt(binding ProviderBinding, at time.Time, sample *TrafficSamp
 	} else {
 		result.Status = ResultOK
 		result.Remaining = sample.Remaining
+		result.Used, result.Total = sample.Used, sample.Total
 		result.Unit = sample.Unit
 		result.SampledAt = at
 	}

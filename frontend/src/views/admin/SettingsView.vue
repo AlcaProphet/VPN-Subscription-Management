@@ -67,7 +67,7 @@ function onMailTemplateDirtyChange(dirty: boolean) {
   else next.delete('mail-template')
   dirtyParts.value = next
 }
-// 服务器剩余流量组件自行加载并维护总开关与两家草稿；脏状态直接参与父页离开保护。
+// 服务器余量组件独立维护采集设置、账号和主机草稿，脏状态参与父页离开保护。
 function onProviderTrafficDirtyChange(dirty: boolean) {
   const next = new Set(dirtyParts.value)
   if (dirty) next.add('provider-traffic')
@@ -1199,7 +1199,9 @@ onMounted(async () => {
                         @confirm="confirmDisableAdvanced" @update:open="advancedConfirmOpen = false" />
 
         <!-- 服务器剩余流量（基础模式；组件自行加载并参与父页未保存提示） -->
-        <ProviderTrafficSettings v-show="isGroupVisible('runtime')" @dirty-change="onProviderTrafficDirtyChange" />
+        <div v-show="isGroupVisible('runtime')">
+          <ProviderTrafficSettings @dirty-change="onProviderTrafficDirtyChange" />
+        </div>
 
 
         <!-- 速率限制 -->

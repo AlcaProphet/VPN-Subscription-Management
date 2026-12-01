@@ -248,7 +248,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	homeHandler := &HomeHandler{homeSvc: homeSvc, trafficSvc: syncSvc}
 	RegisterDownloadRoutes(engine, &DownloadHandler{dlSvc: dlSvc, limiter: limiter, sessionMW: authSvc.SessionMiddleware()})
 	RegisterHomeRoutes(engine, homeHandler, authSvc.SessionMiddleware())
-	// 服务器剩余流量（Build41 Step 4）：首页只读本地结果；管理端写入统一经采集器提交与调度。
+	// 云服务商流量：首页只读本地快照，正式版管理写入及任务统一交给本进程的采集器。
 	providerTrafficSvc := providertraffic.NewService(st, cfg, lg)
 	providerTrafficCollector := providertraffic.NewCollector(providerTrafficSvc, cfg, lg)
 	s.providerTraffic = providerTrafficCollector

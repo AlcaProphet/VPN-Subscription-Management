@@ -1,642 +1,623 @@
-<!-- ProviderTrafficSettings.vue：基础模式服务器剩余流量管理设置（Build41 Step 5 / Design7 §三）。 -->
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Alert, Button, Card, Input, Switch, Tag } from 'ant-design-vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { Alert, Button, Card, Input, InputNumber, Switch, Tag } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import ProviderTrafficSample from '@/components/ProviderTrafficSample.vue'
 import { Notify } from '@/components/Notify'
 import { ApiError } from '@/api/request'
 import { useSystemStore } from '@/stores/system'
 import {
-  deleteProviderTrafficBinding,
-  deleteProviderTrafficHost,
-  deleteProviderTrafficVPSAccount,
-  getProviderTrafficSettings,
-  refreshProviderTraffic,
-  refreshProviderTrafficHost,
-  saveProviderTrafficBinding,
-  saveProviderTrafficHost,
-  saveProviderTrafficVPSAccount,
-  saveProviderTrafficEnabled,
-  PROVIDER_TRAFFIC_LABELS,
-  PROVIDER_TRAFFIC_PROVIDERS,
-  type Provider,
-  type ProviderTrafficBinding,
-  type ProviderTrafficAccount,
-  type ProviderTrafficBindingPayload,
-  type ProviderTrafficSettings as ProviderTrafficSettingsData,
+  createProviderTrafficAccountWithHost, createProviderTrafficHost,
+  deleteProviderTrafficAccount, deleteProviderTrafficHost,
+  getProviderTrafficSettings, getProviderTrafficTask, refreshProviderTrafficHost,
+  saveProviderTrafficAccount, saveProviderTrafficHost, saveProviderTrafficSite,
+  type ProviderTrafficAccount, type ProviderTrafficHost, type ProviderTrafficPlatform,
+  type ProviderTrafficSettings, type ProviderTrafficSite, type ProviderTrafficTask,
 } from '@/api/providerTraffic'
 
-const emit = defineEmits<{
-  (e: 'dirty-change', dirty: boolean): void
-}>()
-
+const emit = defineEmits<{ 'dirty-change': [dirty: boolean] }>()
 const system = useSystemStore()
-
-const loading = ref(false)
-const loaded = ref(false)
+const settings = ref<ProviderTrafficSettings>()
+const site = reactive({ enabled: false, home_enabled: false, interval_minutes: null as number | null })
 const loadError = ref('')
-const available = ref(false)
-const savedEnabled = ref(false)
-const enabledDraft = ref(false)
-const totalSaving = ref(false)
-const totalError = ref('')
-const deleteTarget = ref<{ key: string; name: string; revision: string } | null>(null)
-const supportsHosts = ref(false)
-const account = ref<ProviderTrafficAccount>({ configured: false, revision: '' })
-const accountBaseRevision = ref('')
-const accountCredential = ref('')
-const accountSaving = ref(false)
-const accountError = ref('')
-const accountConfirmRevision = ref('')
-const accountConflict = computed(() => accountBaseRevision.value !== account.value.revision)
-let loadVersion = 0
-let reloadAfterWrite = false
+const siteError = ref('')
+const writing = ref('')
+const responseAvailable = ref<boolean>()
+const checkingAvailability = ref(false)
+const available = computed(() => responseAvailable.value && !checkingAvailability.value && system.status?.advanced_mode !== true)
+const canWrite = computed(() => available.value && !writing.value)
+const siteDirty = computed(() => {
+  const saved = settings.value
+  return !!saved && (site.enabled !== saved.enabled || site.home_enabled !== saved.home_enabled
+    || site.interval_minutes !== saved.interval_minutes)
+})
 
-interface ProviderDraft {
-  name: string
-  halfRemaining: boolean
-  enabled: boolean
-  instanceId: string
-  credential: string
+interface EditRow<T, D> {
+  saved: T | null
+  revision: string
+  draft: D
+  error: string
 }
 
-interface Binding extends ProviderTrafficBinding {
-  id?: string
-  name?: string
-  half_remaining?: boolean
+type HostDraft = ReturnType<typeof hostDraft>
+type HostRow = EditRow<ProviderTrafficHost, HostDraft> & {
+  provider: string
+  submitting: boolean
+  task?: ProviderTrafficTask
+  taskMessage: string
 }
+type AccountRow = EditRow<ProviderTrafficAccount, ReturnType<typeof accountDraft>> & { provider: string }
 
-interface ProviderState {
-  saved: Binding
-  draftBase: Binding
-  draft: ProviderDraft
-  saving: boolean
-  deleting: boolean
-  refreshing: boolean
-  actionError: string
-}
-
-function blankBinding(provider: Provider): ProviderTrafficBinding {
+function hostDraft(saved?: ProviderTrafficHost) {
   return {
-    provider,
-    enabled: false,
-    instance_id: null,
-    revision: null,
-    credential_configured: false,
-    result: null,
+    name: saved?.name ?? '', instance_id: saved?.instance_id ?? '', enabled: saved?.enabled ?? false,
+    half_remaining: saved?.half_remaining ?? false, account_id: saved?.account_id ?? '', credential: '',
   }
 }
 
-function blankState(provider: Provider): ProviderState {
-  const saved = blankBinding(provider)
-  return {
-    saved,
-    draftBase: saved,
-    draft: { name: '', halfRemaining: false, enabled: false, instanceId: '', credential: '' },
-    saving: false,
-    deleting: false,
-    refreshing: false,
-    actionError: '',
-  }
+function accountDraft(saved?: ProviderTrafficAccount) {
+  return { name: saved?.name ?? '', credential: '' }
 }
 
-const states = reactive<Record<string, ProviderState>>({
-  kiwivm: blankState('kiwivm'),
-  vps: blankState('vps'),
-})
+const hosts = reactive<Record<string, HostRow>>({})
+const accounts = reactive<Record<string, AccountRow>>({})
+const add = ref<{
+  provider: string
+  draft: HostDraft
+  accountSource: 'existing' | 'new'
+  accountName: string
+  error: string
+}>()
+const confirmation = ref<{ kind: 'host' | 'account'; id: string; revision: string; name: string }>()
+const catalog = computed(() => settings.value?.catalog ?? [])
+const addingPlatform = computed(() => catalog.value.find((platform) => platform.id === add.value?.provider))
+const hasConflict = (row: HostRow | AccountRow) => row.revision !== row.saved?.revision
 
-const rows = computed(() => PROVIDER_TRAFFIC_PROVIDERS.flatMap((provider) =>
-  Object.entries(states)
-    .filter(([key, state]) => state.saved.provider === provider
-      && (supportsHosts.value ? key !== provider : key === provider))
-    .map(([key, state]) => ({ key, provider, state })),
-))
-const vpsHasHosts = computed(() => rows.value.some(({ state }) => state.saved.provider === 'vps' && state.saved.revision))
-
-// 服务端返回的 available 是权威值，也要处理在同页保存的高级模式变更。
-const effectiveAvailable = computed(() => available.value && system.status?.advanced_mode !== true)
-
-function providerDirty(state: ProviderState): boolean {
-  return state.draft.enabled !== state.draftBase.enabled
-    || state.draft.instanceId !== (state.draftBase.instance_id ?? '')
-    || state.draft.name !== (state.draftBase.name ?? '')
-    || state.draft.halfRemaining !== (state.draftBase.half_remaining ?? false)
-    || state.draft.credential !== ''
+function hostDirty(row: HostRow) {
+  const saved = row.saved
+  return !saved || row.draft.name !== saved.name || row.draft.instance_id !== saved.instance_id
+    || row.draft.enabled !== saved.enabled || row.draft.half_remaining !== saved.half_remaining
+    || row.draft.account_id !== (saved.account_id ?? '') || row.draft.credential !== ''
 }
 
-function bindingConflict(state: ProviderState): boolean {
-  return state.draftBase.revision !== state.saved.revision
+function accountDirty(row: AccountRow) {
+  return !row.saved || row.draft.name !== row.saved.name || row.draft.credential !== ''
 }
 
-function resetDraft(state: ProviderState) {
-  const { enabled, instance_id, name, half_remaining } = state.saved
-  state.draftBase = state.saved
-  state.draft = { enabled, instanceId: instance_id ?? '', name: name ?? '', halfRemaining: half_remaining ?? false, credential: '' }
-  state.actionError = ''
-}
+watch(() => siteDirty.value || !!add.value || Object.values(hosts).some(hostDirty)
+  || Object.values(accounts).some(accountDirty), (dirty) => emit('dirty-change', dirty))
 
-function useLatest(key: string) {
-  const state = states[key]
-  if (supportsHosts.value && !state.saved.revision && !key.startsWith('new-')) delete states[key]
-  else resetDraft(state)
-}
-
-function addHost(provider: Provider) {
-  const key = `new-${provider}`
-  if (!canEdit.value || states[key]) return
-  states[key] = blankState(provider)
-  states[key].draft.enabled = true
-}
-
-function resetAccountDraft() {
-  accountCredential.value = ''
-  accountBaseRevision.value = account.value.revision
-  accountError.value = ''
-}
-
-const totalDirty = computed(() => enabledDraft.value !== savedEnabled.value)
-const dirty = computed(() => totalDirty.value || accountCredential.value !== ''
-  || rows.value.some(({ state }) => providerDirty(state)))
-const writing = computed(() => totalSaving.value || accountSaving.value
-  || rows.value.some(({ state }) => state.saving || state.deleting))
-const canEdit = computed(() => effectiveAvailable.value && !loading.value && !loadError.value && !writing.value)
-
-const deleteLoading = computed(() => deleteTarget.value
-  ? (states[deleteTarget.value.key]?.deleting ?? false) : accountSaving.value)
-const deleteContent = computed(() => {
-  if (accountConfirmRevision.value) return '将清除本站保存的 V.PS Refresh Token。确定继续？'
-  const target = deleteTarget.value
-  if (!target) return ''
-  return `将解除 ${target.name} 的服务器流量绑定，并清除该实例的设置和最近采集结果。确定继续？`
-})
-
-function closeConfirmation() {
-  deleteTarget.value = null
-  accountConfirmRevision.value = ''
-}
-
-watch(dirty, (value) => {
-  if (loaded.value) emit('dirty-change', value)
-})
-
-// 基础模式恢复后等待本地写入完成再重读，避免旧读取覆盖写入响应。
-watch(() => system.status?.advanced_mode, (advanced, previous) => {
-  if (advanced === true) {
-    closeConfirmation()
-    reloadAfterWrite = false
-  } else if (previous === true) {
-    if (writing.value) reloadAfterWrite = true
-    else void loadSettings()
-  }
-})
-watch(writing, (busy) => {
-  if (busy || !reloadAfterWrite) return
-  reloadAfterWrite = false
-  void loadSettings()
-})
-
-interface ApplySettingsOptions {
-  submittedTotal?: boolean
-  changedKey?: string
-  savedAccount?: boolean
-}
-
-// 合并服务端快照时，保留其他主机上尚未保存的草稿及其编辑基准。
-function applySettings(data: ProviderTrafficSettingsData, options: ApplySettingsOptions = {}) {
-  available.value = data.available
-  if (!data.available) {
-    closeConfirmation()
+function useLatestHost(id: string, row: HostRow) {
+  if (!row.saved) {
+    delete hosts[id]
     return
   }
-  const wasTotalDirty = totalDirty.value
-  savedEnabled.value = data.enabled
-  if (options.submittedTotal || !wasTotalDirty) enabledDraft.value = savedEnabled.value
+  row.revision = row.saved.revision
+  row.draft = hostDraft(row.saved)
+  row.error = ''
+}
 
-  supportsHosts.value = data.hosts !== undefined
-  const incoming: [string, Binding][] = data.hosts
-    ? data.hosts.map((item) => [`host-${item.id}`, item])
-    : PROVIDER_TRAFFIC_PROVIDERS.map((provider) => [
-      provider, data.providers.find((item) => item.provider === provider) ?? blankBinding(provider),
-    ])
-  const keys = new Set(incoming.map(([key]) => key))
-  for (const [key, item] of incoming) {
-    const state = states[key] ?? (states[key] = blankState(item.provider))
-    const wasDirty = providerDirty(state)
-    state.saved = item
-    if (options.changedKey === key || !wasDirty) resetDraft(state)
+function useLatestAccount(id: string, row: AccountRow) {
+  if (!row.saved) {
+    delete accounts[id]
+    return
   }
-  for (const [key, state] of Object.entries(states)) {
-    if (!key.startsWith('host-') || keys.has(key)) continue
-    if (options.changedKey === key || !providerDirty(state)) delete states[key]
-    else state.saved = blankBinding(state.saved.provider)
-  }
-  if (options.changedKey?.startsWith('new-')) delete states[options.changedKey]
+  row.revision = row.saved.revision
+  row.draft = accountDraft(row.saved)
+  row.error = ''
+}
 
-  account.value = data.vps_account ?? { configured: false, revision: '' }
-  if (options.savedAccount || accountCredential.value === '') resetAccountDraft()
-  if (accountConfirmRevision.value && (accountConfirmRevision.value !== account.value.revision || vpsHasHosts.value)) {
-    accountConfirmRevision.value = ''
-    accountError.value = '账号设置已变化，请重新确认'
+function boundHosts(id: string) {
+  return Object.values(hosts).flatMap(({ saved }) => saved?.account_id === id ? [saved] : [])
+}
+
+function configuredAccounts(provider: string) {
+  return (settings.value?.accounts ?? []).filter((account) => account.provider === provider && account.credential_configured)
+}
+
+function applySettings(data: ProviderTrafficSettings, submitted = '') {
+  checkingAvailability.value = false
+  responseAvailable.value = data.available
+  if (!data.available) {
+    confirmation.value = undefined
+    return
   }
-  const target = deleteTarget.value
-  if (target && states[target.key]?.saved.revision !== target.revision) {
-    deleteTarget.value = null
-    const state = states[target.key]
-    if (state) state.actionError = '绑定已更改，请重新确认解除绑定'
+  const previous = settings.value
+  if (submitted === 'site' || !previous || site.enabled === previous.enabled) site.enabled = data.enabled
+  if (submitted === 'site' || !previous || site.home_enabled === previous.home_enabled) site.home_enabled = data.home_enabled
+  if (submitted === 'site' || !previous || site.interval_minutes === previous.interval_minutes) site.interval_minutes = data.interval_minutes
+
+  const hostIds = new Set(data.hosts.map(({ id }) => id))
+  for (const item of data.hosts) {
+    const row = hosts[item.id]
+    if (!row) {
+      hosts[item.id] = {
+        saved: item, provider: item.provider, revision: item.revision, draft: hostDraft(item),
+        error: '', submitting: false, taskMessage: '',
+      }
+      continue
+    }
+    const reset = submitted === 'host-' + item.id || !hostDirty(row)
+    if (row.saved?.revision !== item.revision || !data.enabled || !item.enabled) {
+      row.task = undefined
+      row.taskMessage = ''
+    }
+    row.saved = item
+    if (reset && (submitted === 'host-' + item.id || row.revision !== item.revision)) useLatestHost(item.id, row)
+  }
+  for (const [id, row] of Object.entries(hosts)) {
+    if (hostIds.has(id)) continue
+    if (submitted === 'host-' + id || !hostDirty(row)) delete hosts[id]
+    else {
+      row.saved = null
+      row.task = undefined
+      row.taskMessage = ''
+    }
+  }
+
+  const accountIds = new Set(data.accounts.map(({ id }) => id))
+  for (const item of data.accounts) {
+    const row = accounts[item.id]
+    if (!row) {
+      accounts[item.id] = { saved: item, provider: item.provider, revision: item.revision, draft: accountDraft(item), error: '' }
+      continue
+    }
+    const reset = submitted === 'account-' + item.id || !accountDirty(row)
+    row.saved = item
+    if (reset && (submitted === 'account-' + item.id || row.revision !== item.revision)) useLatestAccount(item.id, row)
+  }
+  for (const [id, row] of Object.entries(accounts)) {
+    if (accountIds.has(id)) continue
+    if (submitted === 'account-' + id || !accountDirty(row)) delete accounts[id]
+    else row.saved = null
+  }
+  settings.value = data
+}
+
+const FAST_POLL_MS = 1_500
+const IDLE_POLL_MS = 15_000
+let active = false
+let timer: number | undefined
+let reading: AbortController | undefined
+
+function stopReading() {
+  window.clearTimeout(timer)
+  reading?.abort()
+  reading = undefined
+}
+
+function scheduleRead(delay: number) {
+  window.clearTimeout(timer)
+  if (active && !writing.value && system.status?.advanced_mode !== true) {
+    timer = window.setTimeout(() => void readSettings(), delay)
   }
 }
 
-async function loadSettings() {
-  const version = ++loadVersion
-  loading.value = true
-  loadError.value = ''
+async function updateTask(row: HostRow, task: ProviderTrafficTask, signal: AbortSignal) {
   try {
-    const data = await getProviderTrafficSettings()
-    if (version !== loadVersion) return
-    applySettings(data)
-    loaded.value = true
-    emit('dirty-change', dirty.value)
+    const result = await getProviderTrafficTask(task, signal)
+    if (signal.aborted || row.task !== task || row.saved?.revision !== result.revision
+      || result.id !== task.id || result.host_id !== task.host_id || result.provider !== task.provider) return
+
+    row.taskMessage = ''
+    if (result.status === 'queued' || result.status === 'running') {
+      row.task = result
+      return
+    }
+    // 终态后的同轮设置读取使用已提交的快照，避免旧任务覆盖更新的采集结果。
+    row.task = undefined
+    if (result.status === 'failed') row.taskMessage = result.result?.hint || result.result?.message || '本次采集失败'
+    if (result.status === 'discarded') row.taskMessage = '本轮采集结果已丢弃'
   } catch (err) {
-    if (version === loadVersion) {
-      loadError.value = (err as Error).message || '服务器剩余流量设置读取失败'
+    if (signal.aborted || row.task !== task) return
+    if (err instanceof ApiError && err.status === 404) {
+      row.task = undefined
+      row.taskMessage = '采集任务已失效，已重新读取主机状态'
+    } else {
+      row.taskMessage = '采集任务状态读取失败，正在重试'
+    }
+  }
+}
+
+async function readSettings() {
+  if (!active || writing.value || reading || system.status?.advanced_mode === true) return
+  const controller = new AbortController()
+  reading = controller
+  loadError.value = ''
+  const { signal } = controller
+  const tasks = Object.values(hosts).flatMap((row) => row.task ? [updateTask(row, row.task, signal)] : [])
+  try {
+    await Promise.all(tasks)
+    if (signal.aborted) return
+    const data = await getProviderTrafficSettings(signal)
+    if (!signal.aborted) applySettings(data)
+  } catch {
+    if (!signal.aborted && (responseAvailable.value === undefined || checkingAvailability.value)) {
+      loadError.value = '服务器剩余流量设置读取失败'
     }
   } finally {
-    if (version === loadVersion) loading.value = false
+    if (reading === controller) {
+      reading = undefined
+      const pending = Object.values(hosts).some(({ task, saved }) =>
+        !!task || (settings.value?.enabled && saved?.enabled && saved.credential_configured && saved.status === 'waiting'))
+      if (!loadError.value) scheduleRead(pending || tasks.length ? FAST_POLL_MS : IDLE_POLL_MS)
+    }
   }
-}
-
-function retryLoad() {
-  void loadSettings()
 }
 
 onMounted(() => {
-  void loadSettings()
+  active = true
+  if (system.status?.advanced_mode !== true) void readSettings()
+})
+onBeforeUnmount(() => {
+  active = false
+  stopReading()
+})
+watch(() => system.status?.advanced_mode, (advanced, previous) => {
+  if (advanced) {
+    stopReading()
+    confirmation.value = undefined
+    for (const row of Object.values(hosts)) {
+      row.task = undefined
+      row.taskMessage = ''
+    }
+  } else if (previous === true) {
+    checkingAvailability.value = true
+    scheduleRead(0)
+  }
 })
 
-function friendlyError(err: unknown): string {
-  const message = err instanceof Error && err.message ? err.message : '操作失败'
-  if (!(err instanceof ApiError)) return message
-  if (err.status === 409) {
-    if (message.includes('已添加') || message.includes('V.PS')) return message
-    if (message.includes('正在采集')) return '正在采集，请稍后再试'
-    if (message.includes('修订')) return '绑定已在其他页面更改，请刷新页面后重试'
-    if (message.includes('未启用')) return '当前绑定未启用，请先保存并启用'
-    if (message.includes('已丢弃')) return '本轮采集结果已丢弃，请刷新页面后重试'
-    return '当前状态已变化，请刷新页面后重试'
-  }
-  if (err.status === 403) return message.includes('模式') ? '当前模式不可用，请刷新页面后重试' : '权限不足'
-  if (err.status === 0) return '网络异常，请稍后重试'
-  return message
+function errorText(err: unknown) {
+  return err instanceof Error && err.message ? err.message : '操作失败，请重试'
 }
 
-const INSTANCE_ID_PATTERN = /^[1-9][0-9]*$/
-
-function instanceLabel(provider: Provider): string {
-  return provider === 'kiwivm' ? 'VEID' : 'Service ID'
-}
-
-function credentialLabel(provider: Provider): string {
-  return provider === 'kiwivm' ? 'API Key' : 'Refresh Token'
-}
-
-function instancePlaceholder(): string {
-  return '正十进制数字实例 ID'
-}
-
-function instanceChanged(state: ProviderState): boolean {
-  return state.draft.instanceId.trim() !== (state.draftBase.instance_id ?? '')
-}
-
-function credentialPlaceholder(state: ProviderState): string {
-  if (state.draft.instanceId.trim() !== '' && instanceChanged(state)) return '更换实例必须填写新凭据'
-  if (state.saved.credential_configured) return '留空保留已保存凭据；输入新值将替换'
-  return '首次绑定必须填写凭据'
-}
-
-function credentialHint(state: ProviderState): string {
-  if (state.saved.credential_configured) {
-    return '已保存凭据不会回显。同一实例留空按省略提交；更换实例必须输入新凭据。'
-  }
-  return '首次绑定必须填写凭据；保存成功后输入框会清空。'
-}
-
-function formatRemaining(value?: number): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—'
-}
-
-function formatSampledAt(value?: string): string {
-  return value ? dayjs(value).format('MM-DD HH:mm') : '—'
-}
-
-function emptyResultText(state: ProviderState): string {
-  if (!state.saved.instance_id || !state.saved.revision) return '未绑定'
-  if (!state.saved.enabled) return '平台已停用'
-  if (!savedEnabled.value) return '总开关关闭，暂不采集'
-  return '等待采集'
-}
-
-function canRefresh(state: ProviderState): boolean {
-  return canEdit.value
-    && !state.refreshing
-    && state.saved.enabled
-    && state.saved.instance_id !== null
-    && state.saved.revision !== null
-    && !totalDirty.value
-    && savedEnabled.value
-    && !providerDirty(state)
-    && !bindingConflict(state)
-}
-
-async function saveEnabled() {
-  if (!canEdit.value) return
-  totalError.value = ''
-  totalSaving.value = true
+async function write(key: string, save: () => Promise<ProviderTrafficSettings>, onError: (message: string) => void) {
+  if (!canWrite.value) return
+  stopReading()
+  writing.value = key
   try {
-    const data = await saveProviderTrafficEnabled(enabledDraft.value)
-    applySettings(data, { submittedTotal: true })
-    Notify.success('服务器剩余流量总开关已保存')
+    const data = await save()
+    if (!active) return
+    applySettings(data, key)
+    if (key === 'add') add.value = undefined
+    Notify.success(key === 'add' ? '主机已保存为停用' : '服务器流量设置已更新')
   } catch (err) {
-    totalError.value = friendlyError(err)
-    Notify.error(totalError.value)
+    if (active) onError(errorText(err))
   } finally {
-    totalSaving.value = false
+    writing.value = ''
+    confirmation.value = undefined
+    scheduleRead(FAST_POLL_MS)
   }
 }
 
-async function saveHost(key: string, state: ProviderState) {
-  if (!canEdit.value || bindingConflict(state)) return
-  const provider = state.saved.provider
-  const usesHosts = supportsHosts.value
-  const needsHostCredential = !usesHosts || provider === 'kiwivm'
-  const name = state.draft.name.trim()
-  if (usesHosts && (!name || Array.from(name).length > 64)) {
-    state.actionError = '主机名称必须为 1 到 64 个字符'
+function saveSite() {
+  const current = settings.value
+  if (!current || !siteDirty.value) return
+  const minutes = site.interval_minutes
+  if (minutes === null || !Number.isInteger(minutes)
+    || minutes < current.min_interval_minutes || minutes > current.max_interval_minutes) {
+    siteError.value = `采集周期须为 ${current.min_interval_minutes}–${current.max_interval_minutes} 分钟的整数`
     return
   }
-  state.actionError = ''
-  const instanceId = state.draft.instanceId.trim()
-  if (!INSTANCE_ID_PATTERN.test(instanceId)) {
-    state.actionError = '实例 ID 必须为正十进制数字'
-    Notify.error(state.actionError)
-    return
-  }
-  const credential = state.draft.credential.trim()
-  const credentialOmitted = credential === ''
-  const revision = state.draftBase.revision
-  if (needsHostCredential && revision === null && credentialOmitted) {
-    state.actionError = '首次绑定必须填写凭据'
-    Notify.error(state.actionError)
-    return
-  }
-  if (needsHostCredential && revision !== null && instanceChanged(state) && credentialOmitted) {
-    state.actionError = '更换实例必须填写新凭据'
-    Notify.error(state.actionError)
-    return
-  }
-  const payload: ProviderTrafficBindingPayload = {
-    enabled: state.draft.enabled,
-    instance_id: instanceId,
-    revision,
-  }
-  // 同一实例留空时省略 credential，避免用空串或 null 覆盖已保存凭据。
-  if (needsHostCredential && !credentialOmitted) payload.credential = credential
-  state.saving = true
-  try {
-    const data = usesHosts
-      ? await saveProviderTrafficHost(provider, state.saved.id ?? '', { ...payload, name, half_remaining: state.draft.halfRemaining })
-      : await saveProviderTrafficBinding(provider, payload)
-    applySettings(data, { changedKey: key })
-    Notify.success('服务器流量设置已保存')
-  } catch (err) {
-    state.actionError = friendlyError(err)
-    Notify.error(state.actionError)
-  } finally {
-    state.saving = false
-  }
+  siteError.value = ''
+  const payload: ProviderTrafficSite = { ...site, interval_minutes: minutes }
+  void write('site', () => saveProviderTrafficSite(payload), (message) => { siteError.value = message })
 }
 
-async function refresh(state: ProviderState) {
-  const { provider, id } = state.saved
-  const revisionAtStart = state.saved.revision
-  if (!revisionAtStart || !canRefresh(state)) return
-  state.actionError = ''
-  state.refreshing = true
+function startAdd() {
+  const platform = catalog.value[0]
+  if (!canWrite.value || !platform) return
+  add.value = { provider: platform.id, draft: hostDraft(), accountSource: 'new', accountName: '', error: '' }
+  selectPlatform()
+}
+
+function selectPlatform() {
+  const form = add.value
+  if (!form) return
+  form.draft.credential = ''
+  form.draft.account_id = ''
+  form.accountName = ''
+  form.error = ''
+  form.accountSource = configuredAccounts(form.provider).length ? 'existing' : 'new'
+}
+
+function nameValid(name: string) {
+  return !!name && Array.from(name).length <= 64
+}
+
+function hostFields(draft: HostDraft, platform: ProviderTrafficPlatform) {
+  const name = draft.name.trim()
+  const instance_id = draft.instance_id.trim()
+  if (!nameValid(name)) throw new Error('主机名称须为 1–64 个字符')
+  if (!/^[1-9][0-9]*$/.test(instance_id)) throw new Error(`${platform.instance_label} 须为正十进制整数`)
+  return { name, instance_id, half_remaining: draft.half_remaining }
+}
+
+function submitAdd() {
+  const form = add.value
+  const platform = addingPlatform.value
+  if (!form || !platform) return
+  form.error = ''
   try {
-    const result = id
-      ? await refreshProviderTrafficHost(provider, id, revisionAtStart)
-      : await refreshProviderTraffic(provider, revisionAtStart)
-    // 采集途中若绑定修订已变化，旧结果不得挂到新绑定上。
-    if (effectiveAvailable.value && savedEnabled.value && state.saved.enabled && state.saved.revision === revisionAtStart) {
-      state.saved = { ...state.saved, result }
+    const fields = hostFields(form.draft, platform)
+    const credential = form.draft.credential.trim()
+    const account_id = form.draft.account_id
+    const setError = (message: string) => { form.error = message }
+    if (platform.credential_scope === 'host') {
+      if (!credential) throw new Error(`请输入 ${platform.credential_label}`)
+      void write('add', () => createProviderTrafficHost(platform.id, { ...fields, credential }), setError)
+    } else if (form.accountSource === 'existing') {
+      if (!configuredAccounts(platform.id).some(({ id }) => id === account_id)) throw new Error('请选择已配置凭据的账号')
+      void write('add', () => createProviderTrafficHost(platform.id, { ...fields, account_id }), setError)
+    } else {
+      const name = form.accountName.trim()
+      if (!nameValid(name)) throw new Error('账号名称须为 1–64 个字符')
+      if (!credential) throw new Error(`请输入 ${platform.credential_label}`)
+      void write('add', () => createProviderTrafficAccountWithHost({ name, credential, host: fields }), setError)
     }
   } catch (err) {
-    if (effectiveAvailable.value && state.saved.revision === revisionAtStart) {
-      state.actionError = friendlyError(err)
-      Notify.error(state.actionError)
-    }
-  } finally {
-    state.refreshing = false
+    form.error = errorText(err)
   }
 }
 
-function requestDelete(key: string, state: ProviderState) {
-  const { provider, name, instance_id, revision } = state.saved
-  if (!canEdit.value || state.refreshing || !instance_id || !revision) return
-  deleteTarget.value = { key, name: `${name || PROVIDER_TRAFFIC_LABELS[provider]}（实例 ${instance_id}）`, revision }
+function saveHost(row: HostRow, platform: ProviderTrafficPlatform) {
+  const saved = row.saved
+  if (!saved || hasConflict(row) || !hostDirty(row)) return
+  row.error = ''
+  try {
+    const fields = hostFields(row.draft, platform)
+    const credential = row.draft.credential.trim()
+    const account_id = row.draft.account_id
+    if (platform.credential_scope === 'host' && fields.instance_id !== saved.instance_id && !credential) {
+      throw new Error(`更换实例时请输入新的 ${platform.credential_label}`)
+    }
+    if (platform.credential_scope === 'account' && (!saved.account_id || account_id !== saved.account_id
+      || fields.instance_id !== saved.instance_id) && !configuredAccounts(platform.id).some(({ id }) => id === account_id)) {
+      throw new Error('请选择已配置凭据的账号')
+    }
+    const payload = { ...fields, enabled: row.draft.enabled, revision: row.revision }
+    void write('host-' + saved.id, () => saveProviderTrafficHost(platform.id, saved.id, {
+      ...payload,
+      ...(credential ? { credential } : {}),
+      ...(account_id && account_id !== saved.account_id ? { account_id } : {}),
+    }), (message) => { row.error = message })
+  } catch (err) {
+    row.error = errorText(err)
+  }
 }
 
-async function confirmDelete() {
-  if (accountConfirmRevision.value) {
-    await saveAccount(true)
+function saveAccount(row: AccountRow) {
+  if (!row.saved || hasConflict(row) || !accountDirty(row)) return
+  const { id } = row.saved
+  const name = row.draft.name.trim()
+  if (!nameValid(name)) {
+    row.error = '账号名称须为 1–64 个字符'
     return
   }
-  const target = deleteTarget.value
-  if (!target || !canEdit.value) return
-  const { key, revision } = target
-  const state = states[key]
-  if (!state || state.refreshing || state.saved.revision !== revision) return
-  const { provider, id } = state.saved
-  state.deleting = true
-  state.actionError = ''
-  try {
-    const data = id ? await deleteProviderTrafficHost(provider, id, revision) : await deleteProviderTrafficBinding(provider, revision)
-    closeConfirmation()
-    applySettings(data, { changedKey: key })
-    Notify.success('已解除服务器流量绑定')
-  } catch (err) {
-    state.actionError = friendlyError(err)
-    Notify.error(state.actionError)
-    closeConfirmation()
-  } finally {
-    state.deleting = false
-  }
+  row.error = ''
+  const credential = row.draft.credential.trim()
+  void write('account-' + id, () => saveProviderTrafficAccount(id, {
+    name, revision: row.revision, ...(credential ? { credential } : {}),
+  }), (message) => { row.error = message })
 }
 
-async function saveAccount(remove = false) {
-  if (!canEdit.value || accountConflict.value) return
-  const revision = remove ? accountConfirmRevision.value : accountBaseRevision.value
-  const credential = accountCredential.value.trim()
-  if (remove ? !revision || revision !== account.value.revision || vpsHasHosts.value : !credential) return
-  accountSaving.value = true
-  accountError.value = ''
-  try {
-    const data = remove
-      ? await deleteProviderTrafficVPSAccount(revision)
-      : await saveProviderTrafficVPSAccount(revision, credential)
-    closeConfirmation()
-    applySettings(data, { savedAccount: true })
-    Notify.success(remove ? '已解除 V.PS 账号绑定' : '已保存 V.PS 账号')
-  } catch (err) {
-    accountError.value = friendlyError(err)
-    closeConfirmation()
-  } finally {
-    accountSaving.value = false
+function confirmDelete() {
+  const target = confirmation.value
+  if (!target || !canWrite.value) return
+  const { id, kind, revision } = target
+  const row = kind === 'host' ? hosts[id] : accounts[id]
+  if (!row || row.saved?.revision !== revision || (kind === 'account' && boundHosts(id).length)) {
+    confirmation.value = undefined
+    if (row) row.error = '设置已变化，请重新确认'
+    return
   }
+  row.error = ''
+  void write(kind + '-' + id, () => kind === 'host'
+    ? deleteProviderTrafficHost(row.provider, id, revision)
+    : deleteProviderTrafficAccount(id, revision), (message) => { row.error = message })
 }
 
+function canRefresh(row: HostRow) {
+  return canWrite.value && settings.value?.enabled && row.saved?.enabled
+    && !row.submitting && !row.task && !hostDirty(row) && !hasConflict(row)
+}
+
+async function refresh(row: HostRow) {
+  const saved = row.saved
+  if (!saved || !canRefresh(row)) return
+  const current = () => active && available.value && settings.value?.enabled && row.saved?.enabled
+    && row.saved.revision === saved.revision && hosts[saved.id] === row
+  row.error = ''
+  row.taskMessage = ''
+  row.submitting = true
+  try {
+    const task = await refreshProviderTrafficHost(saved.provider, saved.id, saved.revision)
+    if (current() && task.host_id === saved.id && task.provider === saved.provider && task.revision === saved.revision) {
+      row.task = task
+      scheduleRead(0)
+    }
+  } catch (err) {
+    if (current()) row.error = errorText(err)
+  } finally {
+    row.submitting = false
+  }
+}
 </script>
 
 <template>
-  <div>
-    <Card id="provider-traffic" title="服务器剩余流量" size="small">
-      <div class="flex max-w-2xl flex-col gap-3">
-        <div v-if="loading" class="text-sm text-text-tertiary">加载中…</div>
-        <template v-else-if="loadError">
-          <Alert type="error" show-icon :message="loadError" />
-          <Button size="small" class="self-start" @click="retryLoad">重试</Button>
-        </template>
-        <Alert v-else-if="!effectiveAvailable" type="info" show-icon message="仅在基础模式下可用" />
-        <template v-else>
-          <div class="provider-traffic-total flex flex-wrap items-center gap-3">
-            <Switch v-model:checked="enabledDraft" aria-label="启用服务器剩余流量" :disabled="totalSaving"
-                    @change="totalError = ''" />
-            <span class="text-sm">启用服务器剩余流量</span>
-            <Button type="primary" size="small" :loading="totalSaving" :disabled="!canEdit" @click="saveEnabled">保存</Button>
-          </div>
-          <p class="text-xs text-text-secondary">开启后自动采集，基础模式的登录用户可在首页查看。关闭后停止发起新请求，保留各主机的绑定和开关。</p>
-          <Alert v-if="totalError" type="error" show-icon :message="totalError" />
-
-          <template v-for="provider in PROVIDER_TRAFFIC_PROVIDERS" :key="provider">
-            <div v-if="supportsHosts" class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
-              <span class="font-medium">{{ PROVIDER_TRAFFIC_LABELS[provider] }}</span>
-              <Button size="small" :disabled="!canEdit || Boolean(states[`new-${provider}`]) || (provider === 'vps' && !account.configured)"
-                      @click="addHost(provider)">添加主机</Button>
-            </div>
-
-            <div v-if="supportsHosts && provider === 'vps'" class="flex flex-col gap-2 rounded bg-surface-subtle p-3">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="text-sm font-medium">V.PS 账号</span>
-                <Tag v-if="account.configured" color="success">已保存</Tag>
-                <Tag v-else>未配置</Tag>
-              </div>
-              <p class="text-xs text-text-secondary">同一账号下的主机共用一个 Refresh Token。保存账号后可添加主机。</p>
-              <Input.Password v-model:value="accountCredential" aria-label="V.PS 账号 Refresh Token"
-                              placeholder="Refresh Token" autocomplete="new-password" :disabled="writing" />
-              <div class="flex flex-wrap items-center gap-2">
-                <Button type="primary" size="small" :loading="accountSaving && !accountConfirmRevision"
-                        :disabled="!canEdit || !accountCredential.trim() || accountConflict" @click="saveAccount()">保存账号</Button>
-                <Button v-if="account.configured" danger size="small" :disabled="!canEdit || vpsHasHosts || accountConflict"
-                        @click="accountConfirmRevision = account.revision">解除账号绑定</Button>
-                <Button v-if="accountConflict" size="small" @click="resetAccountDraft">使用最新账号设置</Button>
-              </div>
-              <Alert v-if="accountError" type="error" show-icon :message="accountError" />
-            </div>
-
-          <div v-for="row in rows.filter((item) => item.provider === provider)" :key="row.key" class="provider-traffic-row space-y-3 border-t border-border-subtle pt-3"
-               :data-provider="row.provider" :data-host="row.state.saved.id">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-medium break-all">{{ supportsHosts ? row.state.saved.name || '新主机' : PROVIDER_TRAFFIC_LABELS[row.provider] }}</span>
-              <Switch v-model:checked="row.state.draft.enabled"
-                      :aria-label="`采集${PROVIDER_TRAFFIC_LABELS[row.provider]}`"
-                      :disabled="writing" @change="row.state.actionError = ''" />
-              <span class="text-sm">采集此实例</span>
-              <Tag v-if="!row.state.saved.revision" color="default">未绑定</Tag>
-              <Tag v-else-if="!row.state.saved.enabled" color="default">已停用</Tag>
-              <Tag v-else color="success">已启用</Tag>
-            </div>
-
-            <div v-if="supportsHosts" class="flex flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-3">
-              <span class="text-text-secondary sm:w-24">主机名称</span>
-              <Input v-model:value="row.state.draft.name" aria-label="主机名称"
-                     placeholder="例如 JP01" :disabled="writing" />
-            </div>
-            <div v-if="supportsHosts" class="flex items-center gap-2 text-sm">
-              <Switch v-model:checked="row.state.draft.halfRemaining" aria-label="剩余流量折半显示" :disabled="writing" />
-              <span>剩余流量折半显示</span>
-            </div>
-            <p v-if="supportsHosts" class="text-xs text-text-tertiary">按服务商剩余流量的 50% 显示，适用于按双向流量计费的主机。</p>
-
-            <div class="flex flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-3">
-              <span class="text-text-secondary sm:w-24">{{ instanceLabel(row.provider) }}</span>
-              <Input v-model:value="row.state.draft.instanceId"
-                     :aria-label="`${PROVIDER_TRAFFIC_LABELS[row.provider]} 实例 ID`"
-                     inputmode="numeric" :placeholder="instancePlaceholder()" :disabled="writing"
-                     @input="row.state.actionError = ''" />
-            </div>
-
-            <div v-if="!supportsHosts || row.provider === 'kiwivm'" class="flex flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-3">
-              <span class="text-text-secondary sm:w-24">{{ credentialLabel(row.provider) }}</span>
-              <div class="flex flex-1 flex-col gap-1 sm:flex-row sm:items-center">
-                <Input.Password v-model:value="row.state.draft.credential"
-                                :aria-label="`${PROVIDER_TRAFFIC_LABELS[row.provider]} 凭据`"
-                                autocomplete="new-password"
-                                :placeholder="credentialPlaceholder(row.state)"
-                                :disabled="writing" @input="row.state.actionError = ''" />
-                <Tag v-if="row.state.saved.credential_configured" color="success" class="shrink-0">已保存</Tag>
-                <Tag v-else class="shrink-0">未配置</Tag>
-              </div>
-            </div>
-            <p v-if="!supportsHosts || row.provider === 'kiwivm'" class="text-xs text-text-tertiary">{{ credentialHint(row.state) }}</p>
-
-            <div v-if="bindingConflict(row.state)" class="flex flex-col items-start gap-2">
-              <Alert type="warning" show-icon message="绑定已在其他页面更改。请使用最新绑定重新编辑，本家草稿将清除。" />
-              <Button size="small" :disabled="!canEdit" @click="useLatest(row.key)">使用最新绑定</Button>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2">
-              <Button type="primary" size="small" :loading="row.state.saving" :disabled="!canEdit || bindingConflict(row.state)"
-                      @click="saveHost(row.key, row.state)">保存</Button>
-              <Button size="small" :loading="row.state.refreshing" :disabled="!canRefresh(row.state)"
-                      @click="refresh(row.state)">立即采集</Button>
-              <Button v-if="row.key.startsWith('new-')" size="small" :disabled="writing" @click="delete states[row.key]">取消添加</Button>
-              <Button v-else danger size="small" :loading="row.state.deleting"
-                      :disabled="!row.state.saved.revision || !canEdit || row.state.refreshing"
-                      @click="requestDelete(row.key, row.state)">解除绑定</Button>
-            </div>
-
-            <div class="rounded bg-surface-subtle p-2 text-sm" aria-live="polite">
-              <template v-if="row.state.saved.result">
-                <template v-if="row.state.saved.result.status === 'ok'">
-                  <span class="text-text-secondary">最近结果：</span>
-                  剩余 <span class="font-medium">{{ formatRemaining(row.state.saved.result.remaining) }}</span>
-                  {{ row.state.saved.result.unit }}
-                  <span v-if="row.state.saved.result.half_remaining" class="text-text-tertiary"> · 按 50% 显示</span>
-                  <span class="text-text-tertiary"> · 采集于 {{ formatSampledAt(row.state.saved.result.sampled_at) }}</span>
-                </template>
-                <template v-else-if="row.state.saved.result.status === 'error'">
-                  <span class="text-text-secondary">最近结果：</span>
-                  <span class="text-danger">采集失败</span>
-                  <span class="text-text-secondary"> · {{ row.state.saved.result.message }}</span>
-                </template>
-                <template v-else>
-                  <span class="text-text-tertiary">等待采集</span>
-                </template>
-              </template>
-              <span v-else class="text-text-tertiary">{{ emptyResultText(row.state) }}</span>
-            </div>
-
-            <Alert v-if="row.state.saved.result?.status === 'error' && row.state.saved.result.hint"
-                   type="warning" show-icon :message="row.state.saved.result.hint" />
-            <Alert v-if="row.state.actionError" type="error" show-icon :message="row.state.actionError" />
-          </div>
-          </template>
-        </template>
+  <Card id="provider-traffic" title="服务器剩余流量" size="small">
+    <Alert v-if="system.status?.advanced_mode === true || (!checkingAvailability && responseAvailable === false)"
+           type="info" show-icon message="仅在基础模式下可用" />
+    <div v-else-if="loadError" class="flex flex-col items-start gap-2">
+      <Alert type="error" show-icon :message="loadError" />
+      <Button size="small" @click="readSettings">重试</Button>
+    </div>
+    <div v-else-if="!settings || checkingAvailability" class="text-sm text-text-tertiary">加载中…</div>
+    <div v-else class="flex max-w-2xl flex-col gap-4">
+      <div class="provider-traffic-total flex flex-col items-start gap-2">
+        <label class="flex items-center gap-2 text-sm">
+          <Switch v-model:checked="site.enabled" aria-label="启用自动采集" :disabled="!!writing" />
+          启用自动采集
+        </label>
+        <label class="flex items-center gap-2 text-sm">
+          <Switch v-model:checked="site.home_enabled" aria-label="成员首页展示" :disabled="!!writing" />
+          成员首页展示
+        </label>
+        <label class="flex flex-wrap items-center gap-2 text-sm">
+          采集周期（分钟）
+          <InputNumber :value="site.interval_minutes ?? undefined" aria-label="采集周期（分钟）"
+                       :placeholder="`${settings.min_interval_minutes}–${settings.max_interval_minutes}`" :disabled="!!writing"
+                       @update:value="site.interval_minutes = typeof $event === 'number' ? $event : null" />
+        </label>
+        <Button type="primary" size="small" :loading="writing === 'site'" :disabled="!canWrite || !siteDirty" @click="saveSite">
+          保存采集设置
+        </Button>
+        <Alert v-if="siteError" type="error" show-icon :message="siteError" />
       </div>
-    </Card>
 
-    <ConfirmModal :open="deleteTarget !== null || accountConfirmRevision !== ''"
-                  :title="accountConfirmRevision ? '解除 V.PS 账号绑定' : '解除服务器流量绑定'" danger :loading="deleteLoading"
-                  :content="deleteContent" @confirm="confirmDelete" @update:open="closeConfirmation" />
-  </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
+        <h3 class="font-medium">主机绑定</h3>
+        <Button size="small" :disabled="!canWrite || !!add || !catalog.length" @click="startAdd">添加主机</Button>
+      </div>
+      <div v-if="add && addingPlatform" class="provider-traffic-add grid gap-2 rounded bg-surface-subtle p-3">
+        <label class="grid gap-1 text-sm">
+          平台
+          <select v-model="add.provider" aria-label="平台" :disabled="!!writing" class="min-w-0 max-w-full rounded border border-border-subtle bg-surface p-1.5"
+                  @change="selectPlatform">
+            <option v-for="platform in catalog" :key="platform.id" :value="platform.id">{{ platform.label }}</option>
+          </select>
+        </label>
+        <Input v-model:value="add.draft.name" placeholder="主机名称" aria-label="新主机名称" :disabled="!!writing" />
+        <Input v-model:value="add.draft.instance_id" :placeholder="addingPlatform.instance_label"
+               :aria-label="addingPlatform.instance_label" inputmode="numeric" :disabled="!!writing" />
+        <template v-if="addingPlatform.credential_scope === 'account'">
+          <label class="grid gap-1 text-sm">
+            账号来源
+            <select v-model="add.accountSource" aria-label="账号来源" :disabled="!!writing" class="min-w-0 max-w-full rounded border border-border-subtle bg-surface p-1.5"
+                    @change="add.draft.credential = ''; add.error = ''">
+              <option value="new">新建账号</option>
+              <option value="existing" :disabled="!configuredAccounts(add.provider).length">选择已有账号</option>
+            </select>
+          </label>
+          <label v-if="add.accountSource === 'existing'" class="grid gap-1 text-sm">
+            账号
+            <select v-model="add.draft.account_id" aria-label="账号" :disabled="!!writing"
+                    class="min-w-0 max-w-full rounded border border-border-subtle bg-surface p-1.5">
+              <option value="" disabled>选择账号</option>
+              <option v-for="account in configuredAccounts(add.provider)" :key="account.id" :value="account.id">{{ account.name }}</option>
+            </select>
+          </label>
+          <Input v-else v-model:value="add.accountName" placeholder="账号名称" aria-label="新账号名称" :disabled="!!writing" />
+        </template>
+        <Input.Password v-if="addingPlatform.credential_scope === 'host' || add.accountSource === 'new'"
+                        v-model:value="add.draft.credential" :placeholder="addingPlatform.credential_label"
+                        :aria-label="addingPlatform.credential_label" autocomplete="new-password" :disabled="!!writing" />
+        <label class="flex items-center gap-2 text-sm">
+          <Switch v-model:checked="add.draft.half_remaining" aria-label="新主机余量折半" :disabled="!!writing" />
+          余量折半
+        </label>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button type="primary" size="small" :loading="writing === 'add'" :disabled="!canWrite" @click="submitAdd">保存为停用</Button>
+          <Button size="small" :disabled="!!writing" @click="add = undefined">取消添加</Button>
+        </div>
+        <Alert v-if="add.error" type="error" show-icon :message="add.error" />
+      </div>
+
+      <section v-for="platform in catalog" :key="platform.id" class="grid min-w-0 gap-2" :aria-label="platform.label">
+        <h4 class="font-medium">{{ platform.label }}</h4>
+        <div v-for="[id, row] in Object.entries(hosts).filter(([, row]) => row.provider === platform.id)" :key="id"
+             class="provider-traffic-row grid min-w-0 gap-2 rounded border border-border-subtle p-3">
+          <div class="flex flex-wrap gap-2 text-sm">
+            <span class="break-all font-medium">{{ row.saved?.name ?? row.draft.name }}</span>
+            <Tag v-if="row.saved">{{ row.saved.enabled ? '已启用' : '已停用' }}</Tag>
+            <Tag v-if="row.saved">{{ row.saved.credential_configured ? '凭据已保存' : '凭据未配置' }}</Tag>
+          </div>
+          <Input v-model:value="row.draft.name" aria-label="主机名称" placeholder="主机名称" :disabled="!!writing" />
+          <Input v-model:value="row.draft.instance_id" :aria-label="platform.instance_label"
+                 :placeholder="platform.instance_label" inputmode="numeric" :disabled="!!writing" />
+          <Input.Password v-if="platform.credential_scope === 'host'" v-model:value="row.draft.credential"
+                          :aria-label="platform.credential_label" :placeholder="`${platform.credential_label}（留空保留原凭据）`"
+                          autocomplete="new-password" :disabled="!!writing" />
+          <label v-else class="grid gap-1 text-sm">
+            绑定账号
+            <select v-model="row.draft.account_id" aria-label="绑定账号" :disabled="!!writing"
+                    class="min-w-0 max-w-full rounded border border-border-subtle bg-surface p-1.5">
+              <option v-if="!configuredAccounts(platform.id).some(account => account.id === row.draft.account_id)"
+                      :value="row.draft.account_id" disabled>待配置账号</option>
+              <option v-for="account in configuredAccounts(platform.id)" :key="account.id" :value="account.id">{{ account.name }}</option>
+            </select>
+          </label>
+          <div class="flex flex-wrap gap-3 text-sm">
+            <label class="flex items-center gap-2">
+              <Switch v-model:checked="row.draft.enabled" aria-label="启用主机采集" :disabled="!!writing" />启用主机采集
+            </label>
+            <label class="flex items-center gap-2">
+              <Switch v-model:checked="row.draft.half_remaining" aria-label="余量折半" :disabled="!!writing" />余量折半
+            </label>
+          </div>
+
+          <div v-if="hasConflict(row)" class="grid justify-items-start gap-2">
+            <Alert type="warning" show-icon message="绑定已在其他操作中更改。采用最新设置会清除本主机草稿。" />
+            <Button size="small" :disabled="!!writing" @click="useLatestHost(id, row)">采用最新绑定</Button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <Button type="primary" size="small" :loading="writing === 'host-' + id"
+                    :disabled="!canWrite || hasConflict(row) || !hostDirty(row)" @click="saveHost(row, platform)">保存主机</Button>
+            <Button size="small" :loading="row.submitting" :disabled="!canRefresh(row)" @click="refresh(row)">立即采集</Button>
+            <Button v-if="row.saved" size="small" danger :disabled="!canWrite"
+                    @click="confirmation = { kind: 'host', id, name: row.saved.name, revision: row.saved.revision }">解除绑定</Button>
+          </div>
+          <div v-if="row.saved" class="grid gap-1 rounded bg-surface-subtle p-2 text-sm" aria-live="polite">
+            <span v-if="!row.saved.enabled">主机已停用</span>
+            <span v-else-if="!settings.enabled">采集已暂停</span>
+            <span v-else-if="row.task">{{ row.task.status === 'queued' ? '采集已排队' : '采集中' }}</span>
+            <span v-else-if="row.saved.status === 'waiting'">等待采集</span>
+            <span v-else-if="row.saved.status === 'error'" class="text-danger">
+              {{ row.saved.latest_success ? '更新失败' : '采集失败' }}<template v-if="row.saved.result?.message"> · {{ row.saved.result.message }}</template>
+            </span>
+            <ProviderTrafficSample v-if="row.saved.latest_success" :sample="row.saved.latest_success"
+                                   :half="row.saved.half_remaining" :previous="row.saved.status === 'error' || !settings.enabled || !row.saved.enabled" />
+            <span v-if="row.saved.attempted_at" class="text-xs text-text-secondary">
+              最近尝试 {{ dayjs(row.saved.attempted_at).format('YYYY-MM-DD HH:mm:ss') }}
+            </span>
+            <span v-if="row.taskMessage || row.saved.result?.hint" class="text-xs text-text-secondary">{{ row.taskMessage || row.saved.result?.hint }}</span>
+          </div>
+          <Alert v-if="row.error" type="error" show-icon :message="row.error" />
+        </div>
+
+        <template v-if="platform.credential_scope === 'account'">
+          <h5 class="mt-1 text-sm font-medium">{{ platform.label }} 账号</h5>
+          <p v-if="!Object.values(accounts).some(row => row.provider === platform.id)" class="text-sm text-text-secondary">暂无账号</p>
+          <div v-for="[id, row] in Object.entries(accounts).filter(([, row]) => row.provider === platform.id)" :key="id"
+               class="provider-traffic-account grid min-w-0 gap-2 rounded border border-border-subtle p-3">
+            <div class="flex flex-wrap gap-2 text-sm">
+              <span class="break-all font-medium">{{ row.saved?.name ?? row.draft.name }}</span>
+              <Tag v-if="row.saved">{{ row.saved.credential_configured ? '凭据已保存' : '凭据未配置' }}</Tag>
+            </div>
+            <div class="break-all text-xs text-text-secondary">
+              关联主机：{{ boundHosts(id).map(host => host.name).join('、') || '无' }}
+            </div>
+            <Input v-model:value="row.draft.name" aria-label="账号名称" placeholder="账号名称" :disabled="!!writing" />
+            <Input.Password v-model:value="row.draft.credential" :aria-label="`新 ${platform.credential_label}`"
+                            :placeholder="`新 ${platform.credential_label}（留空保留原凭据）`" autocomplete="new-password" :disabled="!!writing" />
+            <div v-if="hasConflict(row)" class="grid justify-items-start gap-2">
+              <Alert type="warning" show-icon message="账号已在其他操作中更改。采用最新设置会清除本账号草稿。" />
+              <Button size="small" :disabled="!!writing" @click="useLatestAccount(id, row)">采用最新账号</Button>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <Button type="primary" size="small" :loading="writing === 'account-' + id"
+                      :disabled="!canWrite || hasConflict(row) || !accountDirty(row)" @click="saveAccount(row)">保存账号</Button>
+              <Button v-if="row.saved" size="small" danger :disabled="!canWrite || !!boundHosts(id).length"
+                      @click="confirmation = { kind: 'account', id, name: row.saved.name, revision: row.saved.revision }">删除账号</Button>
+            </div>
+            <Alert v-if="row.error" type="error" show-icon :message="row.error" />
+          </div>
+        </template>
+      </section>
+    </div>
+  </Card>
+  <ConfirmModal :open="!!confirmation" :title="confirmation?.kind === 'account' ? '删除流量采集账号' : '解除服务器流量绑定'"
+                :content="confirmation?.kind === 'account' ? `将删除账号 ${confirmation.name} 及其凭据。` : `将解除 ${confirmation?.name ?? ''} 的绑定并清除其采集结果。`"
+                danger :loading="!!writing" @confirm="confirmDelete" @update:open="confirmation = undefined" />
 </template>

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { Modal, Select } from 'ant-design-vue'
 import { createPinia, setActivePinia } from 'pinia'
 
@@ -69,10 +69,6 @@ vi.mock('@/api/providerTraffic', async (importOriginal) => {
   return {
     ...actual,
     getProviderTrafficSettings: vi.fn(),
-    saveProviderTrafficEnabled: vi.fn(),
-    saveProviderTrafficBinding: vi.fn(),
-    deleteProviderTrafficBinding: vi.fn(),
-    refreshProviderTraffic: vi.fn(),
   }
 })
 
@@ -81,33 +77,33 @@ import {
   getOidc, saveOidc, disableOidc, testOidc, getMailTemplates, getRateLimit,
   type OidcSettings, type OidcParamsState,
 } from '@/api/settings'
-import { getProviderTrafficSettings } from '@/api/providerTraffic'
+import { getProviderTrafficSettings, type ProviderTrafficSettings } from '@/api/providerTraffic'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import { useSystemStore } from '@/stores/system'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
-const defaultProviderTrafficSettings = {
+const defaultProviderTrafficSettings: ProviderTrafficSettings = {
   available: true,
   enabled: false,
-  providers: [
+  home_enabled: false,
+  interval_minutes: 15,
+  min_interval_minutes: 5,
+  max_interval_minutes: 1440,
+  hosts: [],
+  accounts: [],
+  catalog: [
     {
-      provider: 'kiwivm' as const,
-      enabled: false,
-      instance_id: null,
-      revision: null,
-      credential_configured: false,
-      result: null,
+      id: 'kiwivm', label: '搬瓦工', instance_label: 'VEID', credential_label: 'API Key',
+      credential_scope: 'host', metrics: { remaining: true, used: true, total: true },
     },
     {
-      provider: 'vps' as const,
-      enabled: false,
-      instance_id: null,
-      revision: null,
-      credential_configured: false,
-      result: null,
+      id: 'vps', label: 'V.PS', instance_label: 'Service ID', credential_label: 'Refresh Token',
+      credential_scope: 'account', metrics: { remaining: true, used: false, total: false },
     },
   ],
 }
+
+enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   vi.mocked(getProviderTrafficSettings).mockResolvedValue(defaultProviderTrafficSettings)
@@ -209,9 +205,9 @@ describe('SettingsView 基础渲染', () => {
 
   it('高级模式不可用时只显示基础模式提示', async () => {
     vi.mocked(getProviderTrafficSettings).mockResolvedValueOnce({
+      ...defaultProviderTrafficSettings,
       available: false,
-      enabled: false,
-      providers: [],
+      catalog: [],
     })
     const wrapper = mount(SettingsView, {
       global: {
@@ -870,7 +866,10 @@ describe('SettingsView 邮件内容卡片集成', () => {
     const wrapper = mount(RootView, { global: { plugins: [router] } })
     await flushPromises()
 
-    const instanceInput = wrapper.find('input[aria-label="搬瓦工 实例 ID"]')
+    const add = wrapper.get('#provider-traffic').findAll('button').find((item) => item.text().replace(/\s/g, '') === '添加主机')
+    expect(add).toBeDefined()
+    await add!.trigger('click')
+    const instanceInput = wrapper.find('input[aria-label="VEID"]')
     expect(instanceInput.exists()).toBe(true)
     await instanceInput.setValue('1001')
     await flushPromises()

@@ -1,153 +1,83 @@
-// provider-traffic-api.spec.ts：服务器剩余流量 API 封装的方法、请求体、超时与 200 平台错误语义（Build41 Step 5）。
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { InternalAxiosRequestConfig } from 'axios'
 import { http } from '@/api/request'
 import {
-  deleteProviderTrafficBinding,
-  getHomeProviderTraffic,
-  getProviderTrafficSettings,
-  refreshProviderTraffic,
-  saveProviderTrafficBinding,
-  saveProviderTrafficEnabled,
+  createProviderTrafficAccountWithHost, createProviderTrafficHost,
+  deleteProviderTrafficAccount, deleteProviderTrafficHost,
+  getHomeProviderTraffic, getProviderTrafficSettings, getProviderTrafficTask, refreshProviderTrafficHost,
+  saveProviderTrafficAccount, saveProviderTrafficHost, saveProviderTrafficSite,
+  type ProviderTrafficTask,
 } from '@/api/providerTraffic'
 
-interface AdapterCall {
-  method?: string
-  url?: string
-  data?: unknown
-  timeout?: number
-}
+const adapter = http.defaults.adapter
+afterEach(() => {
+  http.defaults.adapter = adapter
+  localStorage.clear()
+})
 
-const settingsFixture = {
-  available: true,
-  enabled: false,
-  providers: [],
-}
-
-function installAdapter(payload: unknown): AdapterCall[] {
-  const calls: AdapterCall[] = []
-  http.defaults.adapter = (async (config: any) => {
+function installAdapter(payload: unknown, status = 200) {
+  const calls: InternalAxiosRequestConfig[] = []
+  http.defaults.adapter = async (config) => {
     calls.push(config)
-    return {
-      data: { code: 0, data: payload },
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-      config,
-    }
-  }) as any
+    return { data: { code: 0, data: payload }, status, statusText: 'OK', headers: {}, config }
+  }
   return calls
 }
 
-function jsonBody(call: AdapterCall): Record<string, unknown> {
-  return JSON.parse(String(call.data)) as Record<string, unknown>
-}
+const admin = '/admin/settings/provider-traffic'
+const v2 = admin + '/v2'
+const host = { name: '合成主机', instance_id: '123', half_remaining: false }
+const revision = 'current-revision'
 
-describe('providerTraffic API 封装', () => {
-  beforeEach(() => {
-    localStorage.clear()
-    delete http.defaults.adapter
-  })
-
-  afterEach(() => {
-    delete http.defaults.adapter
-  })
-
-  it('首页读取使用 GET、默认 15 秒超时并解包 list/total', async () => {
-    const calls = installAdapter({ list: [{ provider: 'kiwivm', status: 'waiting' }], total: 1 })
-    const data = await getHomeProviderTraffic()
-    expect(calls).toHaveLength(1)
-    expect(calls[0].method).toBe('get')
-    expect(calls[0].url).toBe('/home/provider-traffic')
-    expect(calls[0].timeout).toBe(15000)
-    expect(data.list).toHaveLength(1)
-    expect(data.total).toBe(1)
-  })
-
-  it('设置读取与总开关保存只提交 enabled', async () => {
-    let calls = installAdapter(settingsFixture)
+describe('云服务商流量 HTTP 合同', () => {
+  it('沿用站内管理与首页 GET，读取正式首页投影', async () => {
+    const data = { list: [], total: 0, usage: [{ host_id: 'host1', paused: true }] }
+    const calls = installAdapter(data)
+    expect((await getHomeProviderTraffic()).usage).toEqual(data.usage)
     await getProviderTrafficSettings()
-    expect(calls[0].method).toBe('get')
-    expect(calls[0].url).toBe('/admin/settings/provider-traffic')
-
-    calls = installAdapter(settingsFixture)
-    await saveProviderTrafficEnabled(true)
-    expect(calls[0].method).toBe('put')
-    expect(calls[0].url).toBe('/admin/settings/provider-traffic')
-    expect(jsonBody(calls[0])).toEqual({ enabled: true })
-    expect(calls[0].timeout).toBe(15000)
+    expect(calls.map(({ method, url }) => [method, url])).toEqual([
+      ['get', '/home/provider-traffic'], ['get', admin],
+    ])
   })
 
-  it('单家保存使用 PUT，首次绑定 revision:null，同实例省略 credential', async () => {
-    let calls = installAdapter(settingsFixture)
-    await saveProviderTrafficBinding('kiwivm', {
-      enabled: true,
-      instance_id: '1001',
-      revision: null,
-      credential: 'synthetic-key',
-    })
-    expect(calls[0].method).toBe('put')
-    expect(calls[0].url).toBe('/admin/settings/provider-traffic/kiwivm')
-    expect(jsonBody(calls[0])).toEqual({
-      enabled: true,
-      instance_id: '1001',
-      revision: null,
-      credential: 'synthetic-key',
-    })
-
-    calls = installAdapter(settingsFixture)
-    await saveProviderTrafficBinding('vps', {
-      enabled: true,
-      instance_id: '2002',
-      revision: 'rev-2',
-    })
-    expect(jsonBody(calls[0])).toEqual({
-      enabled: true,
-      instance_id: '2002',
-      revision: 'rev-2',
-    })
-    expect(jsonBody(calls[0])).not.toHaveProperty('credential')
+  it('新版设置、主机和账号写入只使用 v2 路径和对应请求体', async () => {
+    const calls = installAdapter({})
+    const site = { enabled: true, home_enabled: false, interval_minutes: 47 }
+    const account = { name: '合成账号', credential: 'synthetic-token' }
+    const hostUpdate = { ...host, enabled: true, revision }
+    await saveProviderTrafficSite(site)
+    await createProviderTrafficHost('kiwivm', { ...host, credential: 'synthetic-key' })
+    await createProviderTrafficHost('vps', { ...host, account_id: 'account1' })
+    await saveProviderTrafficHost('kiwivm', 'host1', hostUpdate)
+    await deleteProviderTrafficHost('kiwivm', 'host1', revision)
+    await createProviderTrafficAccountWithHost({ ...account, host })
+    await saveProviderTrafficAccount('account1', { name: '新名称', revision })
+    await deleteProviderTrafficAccount('account1', revision)
+    expect(calls.map(({ method, url, data }) => [method, url, JSON.parse(data)])).toEqual([
+      ['put', v2, site],
+      ['post', v2 + '/hosts/kiwivm', { ...host, credential: 'synthetic-key' }],
+      ['post', v2 + '/hosts/vps', { ...host, account_id: 'account1' }],
+      ['put', v2 + '/hosts/kiwivm/host1', hostUpdate],
+      ['delete', v2 + '/hosts/kiwivm/host1', { revision }],
+      ['post', v2 + '/accounts/vps', { ...account, host }],
+      ['put', v2 + '/accounts/vps/account1', { name: '新名称', revision }],
+      ['delete', v2 + '/accounts/vps/account1', { revision }],
+    ])
   })
 
-  it('解绑使用 DELETE 并携带 JSON revision 请求体', async () => {
-    const calls = installAdapter(settingsFixture)
-    await deleteProviderTrafficBinding('kiwivm', 'revision-1')
-    expect(calls[0].method).toBe('delete')
-    expect(calls[0].url).toBe('/admin/settings/provider-traffic/kiwivm')
-    expect(jsonBody(calls[0])).toEqual({ revision: 'revision-1' })
-  })
+  it('异步受理沿用默认站内超时，读取以原任务修订关联，平台失败保留登录会话', async () => {
+    const task: ProviderTrafficTask = { id: 'task1', host_id: 'host1', provider: 'vps', revision, status: 'queued' }
+    const accepted = installAdapter(task, 202)
+    expect(await refreshProviderTrafficHost('vps', 'host1', revision)).toEqual(task)
+    const path = v2 + '/hosts/vps/host1/refresh'
+    expect(accepted[0]).toMatchObject({ method: 'post', url: path, timeout: 15_000, data: JSON.stringify({ revision }) })
 
-  it('手动采集提交指定绑定修订，使用独立的 25 秒超时', async () => {
-    const calls = installAdapter({
-      provider: 'vps',
-      status: 'error',
-      message: '服务商凭据被拒绝',
-      hint: '请重新填写对应凭据',
-    })
-    const result = await refreshProviderTraffic('vps', 'rev-vps')
-    expect(calls[0].method).toBe('post')
-    expect(calls[0].url).toBe('/admin/settings/provider-traffic/vps/refresh')
-    expect(calls[0].timeout).toBe(25000)
-    expect(jsonBody(calls[0])).toEqual({ revision: 'rev-vps' })
-    expect(http.defaults.timeout).toBe(15000)
-    expect(result).toEqual({
-      provider: 'vps',
-      status: 'error',
-      message: '服务商凭据被拒绝',
-      hint: '请重新填写对应凭据',
-    })
-  })
-
-  it('HTTP 200 的平台 error 结果保留登录凭据，不触发站内退出', async () => {
-    localStorage.setItem('token', 'session-token')
-    installAdapter({
-      provider: 'kiwivm',
-      status: 'error',
-      message: '服务商凭据被拒绝',
-      hint: '请重新填写对应凭据',
-    })
-    const result = await refreshProviderTraffic('kiwivm', 'rev-kiwivm')
-    expect(result.status).toBe('error')
-    expect(result.message).toBe('服务商凭据被拒绝')
-    expect(localStorage.getItem('token')).toBe('session-token')
+    const failed: ProviderTrafficTask = { ...task, status: 'failed', result: { status: 'error', message: '上游拒绝凭据' } }
+    const reads = installAdapter(failed)
+    localStorage.setItem('token', 'local-session')
+    const { signal } = new AbortController()
+    expect(await getProviderTrafficTask(task, signal)).toEqual(failed)
+    expect(reads[0]).toMatchObject({ method: 'get', url: path + '/task1', params: { revision }, signal })
+    expect(localStorage.getItem('token')).toBe('local-session')
   })
 })

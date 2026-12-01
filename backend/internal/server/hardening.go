@@ -34,6 +34,11 @@ const (
 // 版本/安装包上传保留较大余量。
 func bodyLimitMiddleware(cfg *config.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 在请求体、鉴权与应急门禁之前设置，覆盖提前返回的响应。
+		if path := c.Request.URL.Path; path == providerTrafficHomePath || path == providerTrafficAdminPath ||
+			strings.HasPrefix(path, providerTrafficAdminPath+"/") {
+			c.Header("Cache-Control", "no-store")
+		}
 		path := c.FullPath()
 		ctx := c.Request.Context()
 		var limit int64
@@ -49,10 +54,6 @@ func bodyLimitMiddleware(cfg *config.Service) gin.HandlerFunc {
 			limit = int64(cfg.GetInt(ctx, "http_max_body_mb", 4)) << 20
 		}
 		if c.Request.ContentLength > limit {
-			// 服务器剩余流量路由的 no-store 需覆盖全局 413 短路（此时路由组中间件尚未执行）。
-			if isProviderTrafficAPIPath(path) {
-				c.Header("Cache-Control", "no-store")
-			}
 			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"code": 413, "message": "请求体过大"})
 			return
 		}
