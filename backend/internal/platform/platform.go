@@ -483,10 +483,14 @@ func ValidateInstallerURLs(items []InstallerURLItem) ([]InstallerURLItem, error)
 
 // installerAbs 安装包绝对路径：文件名必须为基本文件名（防 DB 篡改后路径逃逸，AGENTS §4.1）
 func (s *Service) installerAbs(name string) (string, error) {
-	if filepath.Base(name) != name {
+	if !installerBaseName(name) {
 		return "", fmt.Errorf("安装包文件名非法: %s", name)
 	}
 	return filepath.Join(s.dataDir, installerDir, name), nil
+}
+
+func installerBaseName(name string) bool {
+	return name != "" && name != "." && name != ".." && filepath.Base(name) == name
 }
 
 // UploadInstaller ≤300MB 流式落盘（禁止整读内存）；文件名带时间戳（URL 变化突破 CDN 缓存）；

@@ -338,19 +338,29 @@ func (s *Service) setCurrentLocked(ctx context.Context, tx *sql.Tx, ot OwnerType
 
 // rebuildSymlink 重建当前版本 symlink：目标用相对路径（v{n}），临时指针 + rename 原子替换
 func (s *Service) rebuildSymlink(ot OwnerType, ownerID, versionNo int64) error {
-	dir := s.ownerDir(ot, ownerID)
+	root, err := os.OpenRoot(s.ContentsRoot())
+	if err != nil {
+		return err
+	}
+	err = replaceCurrentLink(root, versionRelPath(ot, ownerID, versionNo))
+	if closeErr := root.Close(); closeErr != nil {
+		s.log.Warn("关闭版本目录失败", "err", closeErr)
+	}
+	return err
+}
+
+func replaceCurrentLink(root *os.Root, target string) error {
+	dir := filepath.Dir(target)
 	tmp := filepath.Join(dir, currentLink+".tmp")
-	target := filepath.Join(dir, fmt.Sprintf("v%d", versionNo))
 	// 清理残留临时指针
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := root.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("清理临时指针失败: %w", err)
 	}
-	if err := os.Symlink(filepath.Base(target), tmp); err != nil {
+	if err := root.Symlink(filepath.Base(target), tmp); err != nil {
 		return fmt.Errorf("创建临时指针失败: %w", err)
 	}
-	if err := os.Rename(tmp, filepath.Join(dir, currentLink)); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("原子替换指针失败: %w", err)
+	if err := root.Rename(tmp, filepath.Join(dir, currentLink)); err != nil {
+		return errors.Join(fmt.Errorf("原子替换指针失败: %w", err), root.Remove(tmp))
 	}
 	return nil
 }

@@ -968,7 +968,7 @@ func (s *AdminService) SaveSiteInfo(ctx context.Context, name string, icon io.Re
 	if len(data) == 0 {
 		return fmt.Errorf("%w: ICON 文件为空", ErrBadRequest)
 	}
-	full := filepath.Join(s.dataDir, siteIconDir, "icon."+ext) // 固定路径覆盖即更新
+	full := filepath.Join(s.dataDir, siteIconPath(ext)) // 固定路径覆盖即更新
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
@@ -980,7 +980,7 @@ func (s *AdminService) SaveSiteInfo(ctx context.Context, name string, icon io.Re
 	if err := s.cfg.Set(ctx, "site_icon_version", strconv.Itoa(ver)); err != nil {
 		return err
 	}
-	return s.cfg.Set(ctx, "site_icon_url", "/public/site/icon."+ext+"?v="+strconv.Itoa(ver))
+	return s.cfg.Set(ctx, "site_icon_url", "/"+siteIconPath(ext)+"?v="+strconv.Itoa(ver))
 }
 
 // DeleteSiteIcon 删除恢复默认（清 site_icon_url，前端回退默认 ICON）

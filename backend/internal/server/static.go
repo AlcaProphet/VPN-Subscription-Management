@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"vpn-sub/internal/log"
 	"vpn-sub/web"
 )
 
@@ -62,6 +63,30 @@ func registerStatic(engine *gin.Engine, dataDir string) error {
 			Fail(c, http.StatusNotFound, "资源不存在")
 			return
 		}
+		info, err := os.Lstat(publicRoot)
+		if err != nil || !info.IsDir() {
+			Fail(c, http.StatusNotFound, "资源不存在")
+			return
+		}
+		root, err := os.OpenRoot(publicRoot)
+		if err != nil {
+			Fail(c, http.StatusNotFound, "资源不存在")
+			return
+		}
+		defer func() {
+			if err := root.Close(); err != nil {
+				log.FromContext(c.Request.Context()).Warn("关闭公开资源目录失败", "err", err)
+			}
+		}()
+		actual, err := root.Stat(".")
+		if err != nil || !os.SameFile(info, actual) {
+			Fail(c, http.StatusNotFound, "资源不存在")
+			return
+		}
+		if _, err := root.Stat(rel); err != nil {
+			Fail(c, http.StatusNotFound, "资源不存在")
+			return
+		}
 		c.Header("Cache-Control", "public, max-age=86400")
 		// 安装包统一以附件下载，避免同源新标签页执行 HTML/SVG 等造成持久型 XSS。
 		if strings.HasPrefix(rel, "installers/") {
@@ -69,7 +94,8 @@ func registerStatic(engine *gin.Engine, dataDir string) error {
 			c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 		}
 		clearWriteDeadline(c)
-		c.File(full) // 文件不存在时由 gin 返回 404
+		// 公共读取限定在此目录，目录内的链接不能读取业务卷的私有工作区或归档。
+		http.ServeFileFS(c.Writer, c.Request, root.FS(), filepath.ToSlash(rel))
 	})
 
 	// 其余非 API GET 路径：SPA 回退到 index.html（不缓存，保证新版本即时生效）。
