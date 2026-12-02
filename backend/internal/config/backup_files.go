@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// ErrSiteIconTypeMismatch 表示图标内容类型与规范路径的扩展名不符。
+var ErrSiteIconTypeMismatch = errors.New("站点图标内容类型与扩展名不符")
+
 func siteIconPath(ext string) string {
 	return siteIconDir + "/icon." + ext
 }
@@ -40,7 +43,7 @@ func BackupSiteIcon(ctx context.Context, db *sql.DB) (string, error) {
 	return file, nil
 }
 
-// ValidateSiteIconType 核对已知图标扩展名和文件内容类型。prefix 为文件前 512 字节。
+// ValidateSiteIconType 核对图标扩展名与内容类型，只检测文件开头最多 512 字节。
 func ValidateSiteIconType(file string, prefix []byte) error {
 	ext := strings.TrimPrefix(path.Ext(file), ".")
 	contentType := http.DetectContentType(prefix)
@@ -58,5 +61,5 @@ func ValidateSiteIconType(file string, prefix []byte) error {
 			return nil
 		}
 	}
-	return errors.New("站点图标内容类型与扩展名不符")
+	return ErrSiteIconTypeMismatch
 }

@@ -107,6 +107,9 @@ type inspectedFiles struct {
 func (m ManagedFiles) inspectSource(ctx context.Context, source *os.Root) (inspectedFiles, error) {
 	result, err := m.inspect(ctx, source)
 	if err != nil {
+		if errors.Is(err, config.ErrSiteIconTypeMismatch) {
+			err = fmt.Errorf("%w。请在面板配置中替换站点图标或恢复默认图标后重试", err)
+		}
 		return inspectedFiles{}, err
 	}
 	result.excludedPublic, err = countUnmanaged(ctx, source, "public", m.references)

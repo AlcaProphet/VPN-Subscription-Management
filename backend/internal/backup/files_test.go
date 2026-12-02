@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"vpn-sub/internal/config"
 	"vpn-sub/internal/platform"
 	"vpn-sub/internal/store"
 	"vpn-sub/migrations"
@@ -232,6 +234,55 @@ func TestManagedFilesRejectInvalidDiskEntries(t *testing.T) {
 			if err := refs.VerifyCandidate(context.Background(), root); err == nil {
 				t.Fatal("恢复接受了无效文件")
 			}
+		})
+	}
+}
+
+func TestManagedFilesLegacyIconRemediation(t *testing.T) {
+	ctx := context.Background()
+	for _, replace := range []bool{true, false} {
+		name := "恢复默认图标"
+		if replace {
+			name = "替换站点图标"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			st := managedTestStore(t, dir)
+			source := backupRoot(t, dir)
+			const iconPath = "public/site/icon.png"
+			backupExec(t, st.DB(), `INSERT INTO system_config (key, value) VALUES
+				('site_icon_url', '/public/site/icon.png?v=7'), ('site_icon_version', '7')`)
+			putManagedTestFile(t, source, iconPath, []byte("\xff\xd8\xff"))
+			manifest, err := ReadManagedFiles(ctx, st.DB())
+			mustBackup(t, err)
+			if _, err := manifest.inspectSource(ctx, source); !errors.Is(err, config.ErrSiteIconTypeMismatch) ||
+				!strings.Contains(err.Error(), "替换站点图标或恢复默认图标") {
+				t.Fatalf("旧图标应阻止导出并提供处理方法，得到 %v", err)
+			}
+			if err := manifest.VerifyCandidate(ctx, source); !errors.Is(err, config.ErrSiteIconTypeMismatch) {
+				t.Fatalf("候选校验应拒绝同一图标，得到 %v", err)
+			}
+
+			logger := slog.Default()
+			cfg := config.NewService(st, logger)
+			admin := config.NewAdminService(cfg, st, nil, dir, "prod", logger, nil)
+			if replace {
+				mustBackup(t, admin.SaveSiteInfo(ctx, "测试站点", strings.NewReader("\x89PNG\r\n\x1a\n"), "icon.png"))
+			} else {
+				mustBackup(t, admin.DeleteSiteIcon(ctx))
+			}
+			manifest, err = ReadManagedFiles(ctx, st.DB())
+			mustBackup(t, err)
+			plan, err := manifest.inspectSource(ctx, source)
+			mustBackup(t, err)
+			wantFiles := 0
+			if replace {
+				wantFiles = 1
+			}
+			if len(plan.files) != wantFiles {
+				t.Fatalf("修正后的受管图标数量为 %d，预期 %d", len(plan.files), wantFiles)
+			}
+			mustBackup(t, manifest.VerifyCandidate(ctx, source))
 		})
 	}
 }

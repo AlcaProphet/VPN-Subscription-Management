@@ -942,17 +942,14 @@ func (s *AdminService) GetSiteInfo(ctx context.Context) SiteInfo {
 	}
 }
 
-// SaveSiteInfo 名称 ≤50 字符；ICON 上传 ≤2MB + 扩展名白名单；存 /public/site/ 固定路径覆盖即更新；
+// SaveSiteInfo 名称 ≤50 字符；ICON 上传 ≤2MB，扩展名与内容类型须相符；存 /public/site/ 固定路径覆盖即更新；
 // 引用带版本参数 ?v=更新序号（避免 CDN/浏览器缓存旧图，Design1 §4.7）
 func (s *AdminService) SaveSiteInfo(ctx context.Context, name string, icon io.Reader, iconFilename string) error {
 	if utf8.RuneCountInString(name) > MaxSiteNameLen {
 		return fmt.Errorf("%w: 站点名称不超过 50 字符", ErrBadRequest)
 	}
-	if err := s.cfg.Set(ctx, KeySiteName, name); err != nil {
-		return err
-	}
 	if icon == nil {
-		return nil // 仅改名称
+		return s.cfg.Set(ctx, KeySiteName, name)
 	}
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(filepath.Base(iconFilename))), ".")
 	if !allowedIconExts[ext] {
@@ -968,7 +965,14 @@ func (s *AdminService) SaveSiteInfo(ctx context.Context, name string, icon io.Re
 	if len(data) == 0 {
 		return fmt.Errorf("%w: ICON 文件为空", ErrBadRequest)
 	}
-	full := filepath.Join(s.dataDir, siteIconPath(ext)) // 固定路径覆盖即更新
+	iconPath := siteIconPath(ext)
+	if err := ValidateSiteIconType(iconPath, data); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	if err := s.cfg.Set(ctx, KeySiteName, name); err != nil {
+		return err
+	}
+	full := filepath.Join(s.dataDir, iconPath) // 固定路径覆盖即更新
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
@@ -980,7 +984,7 @@ func (s *AdminService) SaveSiteInfo(ctx context.Context, name string, icon io.Re
 	if err := s.cfg.Set(ctx, "site_icon_version", strconv.Itoa(ver)); err != nil {
 		return err
 	}
-	return s.cfg.Set(ctx, "site_icon_url", "/"+siteIconPath(ext)+"?v="+strconv.Itoa(ver))
+	return s.cfg.Set(ctx, "site_icon_url", "/"+iconPath+"?v="+strconv.Itoa(ver))
 }
 
 // DeleteSiteIcon 删除恢复默认（清 site_icon_url，前端回退默认 ICON）

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -497,10 +499,11 @@ func TestLogLevelSwitch(t *testing.T) {
 	}
 }
 
-// TestIconValidation ICON：>2MB 拒绝、svg/gif 拒绝、png 通过且版本号递增
+// TestIconValidation 覆盖图标限制、拒绝后的状态保留及合法更新。
 func TestIconValidation(t *testing.T) {
 	_, svc := newTestAdmin(t, &mockOidcOps{})
 	ctx := context.Background()
+	const pngHeader = "\x89PNG\r\n\x1a\n"
 	if got := svc.GetSiteInfo(ctx).Name; got != DefaultSiteName {
 		t.Fatalf("未设置站点名时应返回默认名称: %q", got)
 	}
@@ -513,7 +516,7 @@ func TestIconValidation(t *testing.T) {
 	if err := svc.SaveSiteInfo(ctx, "站点", strings.NewReader("x"), "icon.gif"); !errors.Is(err, ErrBadRequest) {
 		t.Errorf("gif 应拒绝: %v", err)
 	}
-	if err := svc.SaveSiteInfo(ctx, "站点", strings.NewReader("png-data"), "icon.PNG"); err != nil {
+	if err := svc.SaveSiteInfo(ctx, "站点", strings.NewReader(pngHeader+"old"), "icon.PNG"); err != nil {
 		t.Fatalf("png 应通过: %v", err)
 	}
 	info := svc.GetSiteInfo(ctx)
@@ -523,8 +526,18 @@ func TestIconValidation(t *testing.T) {
 	if !strings.Contains(info.IconURL, "/public/site/icon.png?v=1") {
 		t.Errorf("ICON URL 应带版本参数: %s", info.IconURL)
 	}
+	if err := svc.SaveSiteInfo(ctx, "不应保存的名称", strings.NewReader("\xff\xd8\xff"), "icon.png"); !errors.Is(err, ErrBadRequest) || !errors.Is(err, ErrSiteIconTypeMismatch) {
+		t.Fatalf("内容类型不符应返回参数错误，得到 %v", err)
+	}
+	if got := svc.GetSiteInfo(ctx); got != info {
+		t.Fatalf("拒绝上传后应保留原站点设置，得到 %+v", got)
+	}
+	storedIcon, err := os.ReadFile(filepath.Join(svc.dataDir, siteIconPath("png")))
+	if err != nil || string(storedIcon) != pngHeader+"old" {
+		t.Fatalf("拒绝上传后原图标应保留，读取错误：%v", err)
+	}
 	// 再次上传版本号递增
-	if err := svc.SaveSiteInfo(ctx, "站点", strings.NewReader("png2"), "icon.png"); err != nil {
+	if err := svc.SaveSiteInfo(ctx, "站点", strings.NewReader(pngHeader+"new"), "icon.png"); err != nil {
 		t.Fatalf("再次上传失败: %v", err)
 	}
 	if !strings.Contains(svc.GetSiteInfo(ctx).IconURL, "?v=2") {
