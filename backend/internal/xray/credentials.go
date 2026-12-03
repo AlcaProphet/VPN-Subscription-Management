@@ -96,6 +96,13 @@ func (s *CredentialService) Credentials(ctx context.Context, userID int64) (stri
 	if err != nil {
 		return "", "", err
 	}
+	return decryptCredentials(ue, se, key)
+}
+
+func decryptCredentials(ue, se string, key []byte) (string, string, error) {
+	if ue == "" || se == "" {
+		return "", "", ErrIncompleteCredentials
+	}
 	uuidBytes, err := config.Decrypt(ue, key)
 	if err != nil {
 		return "", "", fmt.Errorf("解密 UUID 失败: %w", err)

@@ -190,6 +190,18 @@ type Candidate struct {
 func (c *Candidate) Root() *os.Root { return c.root }
 func (c *Candidate) Close() error   { return c.close() }
 
+// ReserveSQLiteMigration 复查候选卷容量，计入回滚日志和迁移临时页。
+func (c *Candidate) ReserveSQLiteMigration(size int64) error {
+	if err := checkSpace(c.root, nil, spaceNeed{sqliteTemp: 2 * uint64(size)}); err != nil {
+		var space *spaceError
+		if errors.As(err, &space) {
+			return space
+		}
+		return ErrCandidateStorage
+	}
+	return nil
+}
+
 // ExtractArchive 读取单个完整输入。调用方负责底层输入的关闭和读期限。
 func (s *Service) ExtractArchive(ctx context.Context, source io.Reader, password string) (_ *Candidate, retErr error) {
 	if s.mode != "prod" {

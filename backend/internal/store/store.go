@@ -88,6 +88,14 @@ func (s *Store) Close() error { return s.db.Close() }
 // 单条迁移与其版本记录在同一事务内写入，任一失败即拒绝启动，不进入半迁移状态；
 // 数据库版本高于代码支持版本 → 拒绝启动（回滚边界）
 func (s *Store) Migrate(ctx context.Context, migrationsFS fs.FS) error {
+	names, err := sortedEntries(migrationsFS)
+	if err != nil {
+		return fmt.Errorf("读取迁移目录失败: %w", err)
+	}
+	return s.migrate(ctx, migrationsFS, names)
+}
+
+func (s *Store) migrate(ctx context.Context, migrationsFS fs.FS, names []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// 1) 自建迁移登记表（与 0001_initial_schema.sql 中显式建表幂等共存）
@@ -109,14 +117,13 @@ func (s *Store) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 		}
 		applied[v] = true
 	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("遍历迁移记录失败: %w", err)
+	}
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("关闭迁移记录游标失败: %w", err)
 	}
 	// 3) 扫描嵌入迁移文件（按文件名排序），逐个应用
-	names, err := sortedEntries(migrationsFS)
-	if err != nil {
-		return fmt.Errorf("读取迁移目录失败: %w", err)
-	}
 	for _, name := range names {
 		version, err := parseVersion(name) // 前 4 位数字，解析失败视为非法迁移文件并报错
 		if err != nil {

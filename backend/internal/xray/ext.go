@@ -439,15 +439,11 @@ func (s *ExtService) GetExtCredentials(ctx context.Context, id int64) (*ExtCrede
 	if err != nil {
 		return nil, err
 	}
-	u, err := config.Decrypt(ue, key)
+	u, p, err := decryptCredentials(ue, se, key)
 	if err != nil {
-		return nil, fmt.Errorf("解密 UUID 失败: %w", err)
+		return nil, err
 	}
-	p, err := config.Decrypt(se, key)
-	if err != nil {
-		return nil, fmt.Errorf("解密代理密码失败: %w", err)
-	}
-	return &ExtCredentials{UUID: string(u), ProxySecret: string(p)}, nil
+	return &ExtCredentials{UUID: u, ProxySecret: p}, nil
 }
 
 // GetExt 获取单个独立账号（含推送目标与本月用量）。

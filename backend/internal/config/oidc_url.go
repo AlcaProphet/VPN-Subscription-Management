@@ -11,6 +11,20 @@ import (
 // OidcCallbackPath 本站真实注册的 OIDC 回调路径；路由注册与地址校验必须复用同一常量。
 const OidcCallbackPath = "/api/auth/oidc/callback"
 
+// CheckRestoreAddresses 只校验已有站点地址。需要 OIDC 时由调用者要求能推导出回调。
+func CheckRestoreAddresses(frontend, callback string, oidcEnabled bool) error {
+	if frontend != "" {
+		if _, err := normalizeAndValidateFrontendURL(frontend); err != nil {
+			return err
+		}
+	}
+	if callback != "" || oidcEnabled {
+		_, err := ResolveOidcCallbackURL(callback, frontend)
+		return err
+	}
+	return nil
+}
+
 // normalizeAndValidateFrontendURL 校验并规范化前端地址：绝对 http/https、host 非空，
 // 禁止 userinfo/query/fragment；路径允许（兼容反代前缀），末尾连续斜杠会被移除。
 func normalizeAndValidateFrontendURL(raw string) (string, error) {

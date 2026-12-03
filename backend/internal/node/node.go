@@ -756,11 +756,13 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 }
 
 // List 节点列表，支持 ?source=manual|xray。
-func (s *Service) List(ctx context.Context, source string) ([]Node, error) {
-	query := `SELECT n.id, n.source, n.name, n.display_name, n.instance_id, n.tag, n.protocol, n.host, n.port,
+const selectNodes = `SELECT n.id, n.source, n.name, n.display_name, n.instance_id, n.tag, n.protocol, n.host, n.port,
 		n.protocol_json, n.edit_revision, n.state_format_version, n.current_state_json, n.extensions_json,
 		n.is_public, n.enabled, n.allocatable, n.missing, COALESCE(i.slug,'')
 		FROM nodes n LEFT JOIN xray_instances i ON i.id = n.instance_id`
+
+func (s *Service) List(ctx context.Context, source string) ([]Node, error) {
+	query := selectNodes
 	args := []any{}
 	if source == "manual" || source == "xray" {
 		query += ` WHERE n.source = ?`
@@ -798,11 +800,7 @@ func (s *Service) Get(ctx context.Context, id int64) (*Node, error) {
 
 // getRaw 读取节点原始数据（含密文，仅供内部使用）。
 func (s *Service) getRaw(ctx context.Context, id int64) (Node, error) {
-	row := s.store.DB().QueryRowContext(ctx,
-		`SELECT n.id, n.source, n.name, n.display_name, n.instance_id, n.tag, n.protocol, n.host, n.port,
-			n.protocol_json, n.edit_revision, n.state_format_version, n.current_state_json, n.extensions_json,
-			n.is_public, n.enabled, n.allocatable, n.missing, COALESCE(i.slug,'')
-			 FROM nodes n LEFT JOIN xray_instances i ON i.id = n.instance_id WHERE n.id = ?`, id)
+	row := s.store.DB().QueryRowContext(ctx, selectNodes+` WHERE n.id = ?`, id)
 	n, err := scanNode(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Node{}, ErrNotFound
@@ -849,13 +847,13 @@ func scanNode(row rowScanner) (Node, error) {
 	n.Allocatable = allocatable == 1
 	n.Missing = missing == 1
 	if err := json.Unmarshal([]byte(protocolRaw), &n.ProtocolJSON); err != nil {
-		return Node{}, fmt.Errorf("解析节点参数失败: %w", err)
+		return n, fmt.Errorf("解析节点参数失败: %w", err)
 	}
 	if currentStateRaw == "" {
 		currentStateRaw = "{}"
 	}
 	if err := json.Unmarshal([]byte(currentStateRaw), &n.CurrentState); err != nil {
-		return Node{}, fmt.Errorf("解析节点当前状态失败: %w", err)
+		return n, fmt.Errorf("解析节点当前状态失败: %w", err)
 	}
 	// v1 状态只在读取内存中派生 selector；不写回数据库，保存时才升级到 v2。
 	if n.Source == "manual" {
@@ -865,7 +863,7 @@ func scanNode(row rowScanner) (Node, error) {
 	}
 	records, err := decodeExtensionRecords(extensionsRaw)
 	if err != nil {
-		return Node{}, err
+		return n, err
 	}
 	n.extensionRecords = records
 	n.Extensions = extensionSummaries(records)

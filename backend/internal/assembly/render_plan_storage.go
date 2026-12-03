@@ -3,6 +3,7 @@ package assembly
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -24,6 +25,12 @@ func encryptRenderPlan(plan string, key []byte) (string, error) {
 
 // DecodeRenderPlan 在内部恢复生成时冻结的计划，也兼容升级前的原始 JSON。
 func DecodeRenderPlan(ctx context.Context, cfg *config.Service, stored string) (string, error) {
+	return decodeRenderPlan(stored, func(ciphertext string) ([]byte, error) {
+		return cfg.DecryptWithKey(ctx, ciphertext)
+	})
+}
+
+func decodeRenderPlan(stored string, decrypt func(string) ([]byte, error)) (string, error) {
 	encoded, encrypted := strings.CutPrefix(stored, storedPlanPrefix)
 	if !encrypted {
 		return stored, nil
@@ -32,11 +39,38 @@ func DecodeRenderPlan(ctx context.Context, cfg *config.Service, stored string) (
 	if !closed {
 		return "", errors.New("Clash 渲染计划密文格式非法")
 	}
-	plan, err := cfg.DecryptWithKey(ctx, ciphertext)
+	plan, err := decrypt(ciphertext)
 	if err != nil {
 		return "", fmt.Errorf("解密 Clash 渲染计划失败: %w", err)
 	}
 	return string(plan), nil
+}
+
+// IsLegacyClashPlan 识别仍走占位替换的旧版计划。损坏 JSON 单独返回错误，
+// 下载端沿用历史回退行为，恢复预检要求历史表示本身可以读取。
+func IsLegacyClashPlan(raw string) (bool, error) {
+	if trimmed := strings.TrimSpace(raw); trimmed == "" || trimmed == "{}" {
+		return true, nil
+	}
+	var plan map[string]any
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		return false, err
+	}
+	for _, field := range []string{"manual_proxies", "proxy_groups", "rules"} {
+		items, ok := plan[field].([]any)
+		if !ok || len(items) == 0 {
+			continue
+		}
+		if _, ok := items[0].(string); ok {
+			return true, nil
+		}
+		if rule, ok := items[0].(map[string]any); field == "rules" && ok {
+			if _, typed := rule["type"]; !typed {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // MigrateRenderPlans 在服务开放请求前加密既有 Clash 蓝图。保留历史计划字节和版本关联。

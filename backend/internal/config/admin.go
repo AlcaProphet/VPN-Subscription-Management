@@ -232,8 +232,8 @@ type OidcSettings struct {
 // 合法提供商类型
 var validProviders = []string{"keycloak", "auth0", "generic", "mock"}
 
-// isKnownProviderType 判断提供商类型是否属于当前支持的白名单；面板保存与配置导入共用。
-func isKnownProviderType(providerType string) bool {
+// IsKnownOIDCProvider 判断提供商类型是否属于当前支持的白名单。
+func IsKnownOIDCProvider(providerType string) bool {
 	return slices.Contains(validProviders, providerType)
 }
 
@@ -385,7 +385,7 @@ func (s *AdminService) GetOidc(ctx context.Context) (OidcSettings, error) {
 // GetOidcForProvider 按指定提供商读取面板配置（目标提供商切换专用）：
 // Secret 始终空回显；返回目标已存的非 Secret 字段、完整状态枚举与固定损坏/重填提示。
 func (s *AdminService) GetOidcForProvider(ctx context.Context, providerType string) (OidcSettings, error) {
-	if !isKnownProviderType(providerType) {
+	if !IsKnownOIDCProvider(providerType) {
 		return OidcSettings{}, fmt.Errorf("%w: 提供商类型无效", ErrBadRequest)
 	}
 	out := OidcSettings{ProviderType: providerType}
@@ -454,7 +454,7 @@ func (s *AdminService) allowLocalLoginTx(ctx context.Context, tx *sql.Tx) (bool,
 // 各提供商参数独立存储；Secret 空值仅可在目标字段一致且旧 Secret 可用时保留；显式新值才替换。
 // R31-05：前端地址/独立回调地址保存即时生效；空 callback_url=不修改，clear_callback_url=true 显式清除并回退推导。
 func (s *AdminService) SaveOidc(ctx context.Context, in OidcSettings) error {
-	if !isKnownProviderType(in.ProviderType) {
+	if !IsKnownOIDCProvider(in.ProviderType) {
 		return fmt.Errorf("%w: 提供商类型无效", ErrBadRequest)
 	}
 	if in.ProviderType == "mock" && s.mode != "dev" {

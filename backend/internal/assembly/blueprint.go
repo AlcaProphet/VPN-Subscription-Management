@@ -32,6 +32,17 @@ type BlueprintData struct {
 	NameChanged  map[string]string     `json:"name_changed,omitempty"`
 }
 
+type blueprintSelection struct {
+	NodeNames            []string            `json:"node_names"`
+	GroupNames           []string            `json:"group_names"`
+	GroupNodeOrders      map[string][]string `json:"group_node_orders"`
+	GroupMemberOrders    map[string][]string `json:"group_member_orders"`
+	Pools                []PoolSelection     `json:"pools"`
+	OverseasMembers      []string            `json:"overseas_members"`
+	FallbackGroupMembers []string            `json:"fallback_group_members"`
+	Overlay              OverlayInput        `json:"overlay"`
+}
+
 // FindSubscriptionByPlatform 按平台唯一订阅条目解析订阅 ID（R14-16/N1 下沉）。
 func (s *Service) FindSubscriptionByPlatform(ctx context.Context, platformID int64) (int64, error) {
 	var subID int64
@@ -70,16 +81,7 @@ func (s *Service) GetBlueprint(ctx context.Context, versionID int64) (*Blueprint
 	if err != nil {
 		return nil, fmt.Errorf("读取装配蓝图失败: %w", err)
 	}
-	var sel struct {
-		NodeNames            []string            `json:"node_names"`
-		GroupNames           []string            `json:"group_names"`
-		GroupNodeOrders      map[string][]string `json:"group_node_orders"`
-		GroupMemberOrders    map[string][]string `json:"group_member_orders"`
-		Pools                []PoolSelection     `json:"pools"`
-		OverseasMembers      []string            `json:"overseas_members"`
-		FallbackGroupMembers []string            `json:"fallback_group_members"`
-		Overlay              OverlayInput        `json:"overlay"`
-	}
+	var sel blueprintSelection
 	if err := json.Unmarshal([]byte(row.SelectionJSON), &sel); err != nil {
 		return nil, fmt.Errorf("蓝图 selection_json 解析失败: %w", err)
 	}

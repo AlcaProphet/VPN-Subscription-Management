@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -78,7 +77,7 @@ func (s *Service) Render(ctx context.Context, subID, userID int64, content []byt
 		if err != nil {
 			return nil, err
 		}
-		if isLegacyClashPlan(planRaw) {
+		if legacy, err := assembly.IsLegacyClashPlan(planRaw); legacy || err != nil {
 			// 旧版蓝图（Build6 修复前）回退到占位行替换，避免空渲染。
 			if comment != "" {
 				return replacePlaceholder(content, targetSyntax, comment), nil
@@ -181,37 +180,6 @@ func firstOutputError(issues []assembly.OutputIssue) string {
 		}
 	}
 	return "未知错误"
-}
-
-func isLegacyClashPlan(raw string) bool {
-	if strings.TrimSpace(raw) == "" || strings.TrimSpace(raw) == "{}" {
-		return true
-	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return true
-	}
-	if v, ok := m["manual_proxies"].([]any); ok && len(v) > 0 {
-		if _, ok := v[0].(string); ok {
-			return true
-		}
-	}
-	if v, ok := m["proxy_groups"].([]any); ok && len(v) > 0 {
-		if _, ok := v[0].(string); ok {
-			return true
-		}
-	}
-	if v, ok := m["rules"].([]any); ok && len(v) > 0 {
-		if _, ok := v[0].(string); ok {
-			return true
-		}
-		if first, ok := v[0].(map[string]any); ok {
-			if _, hasType := first["type"]; !hasType {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func replacePlaceholder(content []byte, targetSyntax, comment string) []byte {

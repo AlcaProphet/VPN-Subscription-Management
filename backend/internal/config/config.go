@@ -68,6 +68,22 @@ func NewService(st *store.Store, lg *slog.Logger) *Service {
 	return &Service{store: st, log: lg}
 }
 
+// CheckProductionOIDC 与配置导入共用模拟提供方判定，备用配置也按键存在性检查。
+func (s *Service) CheckProductionOIDC(ctx context.Context) error {
+	present, err := s.Exists(ctx, "oidc_params_mock")
+	if err != nil {
+		return err
+	}
+	provider, err := s.Get(ctx, "oidc_provider_type")
+	if err != nil {
+		return err
+	}
+	if key := productionMockKey(provider, present); key != "" {
+		return fmt.Errorf("%w: 候选 Production 库包含模拟 OIDC 配置（%s）", ErrMockModeRestricted, key)
+	}
+	return nil
+}
+
 // Get 读取配置；未设置返回空串，调用方自行判定
 func (s *Service) Get(ctx context.Context, key string) (string, error) {
 	if s.store == nil { // 数据库无法打开的应急模式（main Open 失败分支），配置不可读按未设置处理

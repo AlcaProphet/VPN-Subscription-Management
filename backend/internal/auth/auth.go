@@ -4,6 +4,7 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -40,6 +41,27 @@ func HashPassword(plain string) (string, error) {
 // CheckPassword bcrypt 校验
 func CheckPassword(hash, plain string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
+}
+
+// RecognizesPasswordHash 检查登录使用的 bcrypt 表示，无需知道密码或运行密码计算。
+func RecognizesPasswordHash(hash string) bool {
+	if len(hash) != 59 && len(hash) != 60 {
+		return false
+	}
+	if !strings.HasPrefix(hash, "$2") || hash[len(hash)-54] != '$' {
+		return false
+	}
+	if (hash[2] == '$') != (len(hash) == 59) {
+		return false
+	}
+	if _, err := bcrypt.Cost([]byte(hash)); err != nil {
+		return false
+	}
+	payload := hash[len(hash)-53:]
+	encoding := base64.NewEncoding("./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789").WithPadding(base64.NoPadding).Strict()
+	_, saltErr := encoding.DecodeString(payload[:22])
+	_, hashErr := encoding.DecodeString(payload[22:])
+	return saltErr == nil && hashErr == nil
 }
 
 // ValidatePassword 复杂度校验（≥8 字符，所有本地密码入口统一，Design1 §4.6）

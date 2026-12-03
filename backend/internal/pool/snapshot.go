@@ -85,18 +85,18 @@ type SourceStatus struct {
 
 const snapshotSelect = `SELECT id, source_id, format, profile, status, input_count, recognized_count, accepted_count, excluded_count, rejected_count, duplicate_count, diagnostic_json, stats_json, created_at, activated_at FROM pool_source_snapshots`
 
-func parseStats(raw string) SnapshotStats {
+func parseStats(raw string) (SnapshotStats, error) {
 	var s SnapshotStats
 	if err := json.Unmarshal([]byte(raw), &s); err != nil {
-		return legacySnapshotStats()
+		return legacySnapshotStats(), err
 	}
 	if s.SchemaVersion == 0 {
-		return legacySnapshotStats()
+		return legacySnapshotStats(), nil
 	}
 	if s.RuleCounts == nil {
 		s.RuleCounts = []RuleCountStat{}
 	}
-	return s
+	return s, nil
 }
 
 func legacySnapshotStats() SnapshotStats {
@@ -117,6 +117,10 @@ func snapshotErrorFromDiagnostics(status string, diags []ParseDiagnostic) string
 }
 
 func scanSnapshot(row rowScanner) (*SourceSnapshot, error) {
+	return scanSnapshotStats(row, false)
+}
+
+func scanSnapshotStats(row rowScanner, strict bool) (*SourceSnapshot, error) {
 	var s SourceSnapshot
 	var diagRaw, statsRaw string
 	var created, activated sql.NullString
@@ -127,10 +131,13 @@ func scanSnapshot(row rowScanner) (*SourceSnapshot, error) {
 	}
 	var diags []ParseDiagnostic
 	if err := json.Unmarshal([]byte(diagRaw), &diags); err != nil {
-		return nil, fmt.Errorf("解析快照诊断失败: %w", err)
+		return &s, fmt.Errorf("解析快照诊断失败: %w", err)
 	}
 	s.Diagnostics = NormalizeDiagnostics(diags)
-	s.Stats = parseStats(statsRaw)
+	s.Stats, err = parseStats(statsRaw)
+	if strict && (err != nil || s.Stats.SchemaVersion < 0 || s.Stats.SchemaVersion > 1) {
+		return &s, errors.New("不支持的素材快照统计")
+	}
 	s.Error = snapshotErrorFromDiagnostics(s.Status, s.Diagnostics)
 	if created.Valid && created.String != "" {
 		if t, err := parseDBTime(created.String); err == nil {

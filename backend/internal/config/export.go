@@ -678,13 +678,24 @@ func (s *ExportService) checkImportProtection(ctx context.Context, tx *sql.Tx, p
 // 生效类型为 mock，或存在 oidc_params_mock 键（即使值为空），均要求整体拒绝；
 // 该判断独立于本地登录开关与 oidc_configured 标记。
 func validateImportedNoMock(cfgMap map[string]string) error {
-	if strings.TrimSpace(cfgMap["oidc_provider_type"]) == "mock" {
+	_, mockPresent := cfgMap["oidc_params_mock"]
+	switch productionMockKey(cfgMap["oidc_provider_type"], mockPresent) {
+	case "oidc_provider_type":
 		return fmt.Errorf("%w: 导入文件的 oidc_provider_type 为 mock，Production 配置导入不接受模拟 OIDC 配置", ErrMockModeRestricted)
-	}
-	if _, ok := cfgMap["oidc_params_mock"]; ok {
+	case "oidc_params_mock":
 		return fmt.Errorf("%w: 导入文件存在 oidc_params_mock 键（含空值），Production 配置导入不接受模拟 OIDC 配置", ErrMockModeRestricted)
 	}
 	return nil
+}
+
+func productionMockKey(provider string, mockPresent bool) string {
+	if strings.TrimSpace(provider) == "mock" {
+		return "oidc_provider_type"
+	}
+	if mockPresent {
+		return "oidc_params_mock"
+	}
+	return ""
 }
 
 // ValidateImportedAuthUsable 按“导入后视角”校验认证可用性：若本地登录关闭，则 OIDC 必须已启用、
@@ -721,7 +732,7 @@ func ValidateImportedAuthUsable(cfgMap map[string]string) error {
 		return fmt.Errorf("%w: 导入配置已关闭本地登录，但未启用 OIDC（oidc_configured 缺失或非 true），禁止导入", ErrAuthDeadlock)
 	}
 	providerType := cfgMap["oidc_provider_type"]
-	if providerType == "" || providerType == "mock" || !isKnownProviderType(providerType) {
+	if providerType == "" || providerType == "mock" || !IsKnownOIDCProvider(providerType) {
 		return fmt.Errorf("%w: 导入配置的 OIDC 提供商类型无效", ErrAuthDeadlock)
 	}
 	raw := cfgMap["oidc_params_"+providerType]

@@ -1,6 +1,6 @@
 # Design9.md — 整站备份、定时备份与 Setup 恢复
 
-> 2026-12-03，v1.8。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～4 已通过本地验收，包含固定快照、首版归档及候选文件提取。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
+> 2026-12-03，v1.9。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～5 已通过本地验收，包含固定快照、首版归档、候选文件提取、SQLite 及领域预检。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
 
 ## 一、入口与用户流程
 
@@ -54,6 +54,8 @@
 1. 将文件解密、解包到与 `DATA_DIR` 同一文件系统的独立私有工作区。完成 §三的全部归档检查后，以独立只读、关闭 trusted schema 和扩展加载的 SQLite 连接检查数据库。连接初始化后，按文件和时间预算先运行 `integrity_check`。根据清单和 `schema_migrations` 确认受支持的迁移前缀，再按本程序从同一前缀生成的参考库比对实际表、列类型与默认值、主外键、约束、索引及其条件、视图、触发器。缺失、额外或被替换的对象均拒绝。比较保留定义语义，忽略页号等物理差异。归档库中的定义仅用作比较输入，迁移只从目标程序内嵌内容加载。结构校验通过后执行 `foreign_key_check` 和领域校验，前向迁移后再验目标 schema 和领域引用。[SQLite 文件安全指南](https://sqlite.org/security.html#untrusted_sqlite_database_files) · [SQLite schema 定义](https://sqlite.org/schematab.html) · [现有迁移器](backend/internal/store/store.go#L80)
 2. 核对归档来自已配置的 Production 数据，校验版本归属、当前版本指针、`versions.file_path`、安装包、站点资源引用和关键密文，检查至少一条原活跃管理员的登录路径。拒绝非 Production 来源、`oidc_provider_type=mock` 及任何 `oidc_params_mock` 键，包括空值。遇到更高且不支持的版本时提示升级目标镜像。遇到不兼容的高级领域数据时整次拒绝并列明领域和非敏感标识。[现有 Production mock 校验](backend/internal/config/export.go#L662)
 3. 在候选数据上完成迁移、地址变更、短期认证清理、独立会话上下文生成、版本指针重建和待接管标记。候选站点只开放本次恢复所需的控制与登录验证入口。管理员只能通过 OIDC 登录时，先按 §五完成原活跃管理员真实登录验证，再进入切换。上传中断、预检失败或登录验证失败留在 Setup，允许在操作权限有效时修正后重试或取消。错误响应区分可操作的模式、版本、容量、冲突和地址问题，文件损坏与密码错误使用统一提示。
+
+Step 5 以 SQLite 保存的对象类型、名称、归属及 DDL 为结构合同，保留标识和字面值的原始边界。参考模式由目标内嵌迁移生成。只读预检识别管理员的本地及 OIDC 静态登录路径，若现有站点或回调地址需要修正，将状态交给候选准备流程。候选失败即清理该工作区。[Build44 Step 5 验收](Build44.md#67-step-5-执行记录2026-12-03)
 
 ### 4.3 同卷提交与断电恢复
 
@@ -207,3 +209,4 @@ npm test -- tests/settings-view.spec.ts tests/import-limit.spec.ts tests/import-
 | v1.6 | 2026-12-02 | 同步 Build44 Step 1～2 已落地的排序迁移和私有目录约束，补充图标共用类型校验和旧站处理方式。 |
 | v1.7 | 2026-12-03 | 同步 Build44 Step 3 的快照服务、独立 SQLite 连接和业务恢复时点。 |
 | v1.8 | 2026-12-03 | 记录 Build44 Step 4 冻结的首版归档清单、tar 路径扩展和候选落盘权限。 |
+| v1.9 | 2026-12-03 | 同步 Build44 Step 5 的 SQLite 参考结构、领域预检和静态认证状态。 |
