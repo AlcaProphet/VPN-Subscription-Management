@@ -1,6 +1,6 @@
 # Design9.md — 整站备份、定时备份与 Setup 恢复
 
-> 2026-12-03，v1.7。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～3 已通过本地验收，在线与维护协调可生成 SQLite 及受管文件固定副本。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
+> 2026-12-03，v1.8。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～4 已通过本地验收，包含固定快照、首版归档及候选文件提取。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
 
 ## 一、入口与用户流程
 
@@ -35,6 +35,7 @@
 
 ### 3.1 归档结束与公开资源边界
 
+- `.vpnbackup` 首版清单使用 UTF-8 JSON，`format_version` 固定为 `1`，`envelope` 为 `gzip` 或 `age-v1`。文件条目与清单使用相同的规范路径字节序，从 `app.db` 开始。tar 常规文件使用 USTAR，需扩展路径时使用仅含 `path` 的本地 PAX 记录。解包生成权限为 `0600` 的普通文件和 `0700` 的目录。字段和限额见 [Build44 §3.5](Build44.md#35-首版归档清单与解析边界)。
 - 导出按 tar、gzip、age（仅加密包）、临时产物的顺序结束写入，任一层关闭或持久发布失败即撤销本次产物。读取时分别确认清单条目、文件字节和 tar 写出器生成的两个零块结束标记，再消费到单一 gzip 成员的 EOF 并验证校验和。明文包随后须到达文件 EOF。加密包还须读到 age 最终认证块并核实外层 EOF。多余 tar 条目、结束标记之后的解压数据、串接 gzip 成员和外层尾随数据均拒绝。验收分别覆盖三层的结尾和截断。[Go tar 读取规则](https://go.dev/src/archive/tar/reader.go#L350) · [Go gzip 读取规则](https://pkg.go.dev/compress/gzip#Reader.Multistream) · [age 载荷规范](https://age-encryption.org/v1)
 - 文件必须使用唯一规范路径。路径预检覆盖路径别名、重复路径、文件与目录重名、链接及特殊条目。归档含扩展元数据时也纳入条目和体积限制。恢复只按允许的资源类型生成本地权限，忽略归档内的属主和权限。工作区与未发布的产物仅应用身份可访问。
 - `contents/` 以数据库版本引用为准。`public/site/` 仅接收站点图标领域声明的文件，核对本地配置引用和图标扩展名及实际类型。`public/installers/` 仅接收平台安装包记录引用的普通文件，复用安全文件名和类型约束，恢复后仍走附件下载。其他公开资源必须先由所属领域声明路径、类型及提供方式，再纳入导出与恢复。导出沿用同一资源合同，引用文件缺失或类型不符时终止并报告修正项，未被引用且未声明的公开文件排除并提示。恢复收到未声明路径时拒绝该包。[公开文件路由](backend/internal/server/static.go#L51) · [站点图标规则](backend/internal/config/admin.go#L927) · [安装包规则](backend/internal/platform/platform.go#L482)
@@ -205,3 +206,4 @@ npm test -- tests/settings-view.spec.ts tests/import-limit.spec.ts tests/import-
 | v1.5 | 2026-12-02 | 按 Build44 Step 0 的隔离浏览器复现和用户确认，冻结管理 API 的回填口径及卡片、下拉框的持久顺序。记录独立 SQLite 快照连接权限、归档限制及部署侧本地运维入口。 |
 | v1.6 | 2026-12-02 | 同步 Build44 Step 1～2 已落地的排序迁移和私有目录约束，补充图标共用类型校验和旧站处理方式。 |
 | v1.7 | 2026-12-03 | 同步 Build44 Step 3 的快照服务、独立 SQLite 连接和业务恢复时点。 |
+| v1.8 | 2026-12-03 | 记录 Build44 Step 4 冻结的首版归档清单、tar 路径扩展和候选落盘权限。 |

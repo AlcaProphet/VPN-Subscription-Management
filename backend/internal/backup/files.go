@@ -293,9 +293,9 @@ func copyExact(ctx context.Context, out io.Writer, in io.Reader, size int64, bef
 }
 
 type fileDigest struct {
-	Path   string
-	Size   int64
-	SHA256 string
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
 }
 
 // digests 在固定完成后读取独立副本，供后续归档清单使用。

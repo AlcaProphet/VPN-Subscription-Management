@@ -49,11 +49,13 @@ type Service struct {
 	drainLimit             time.Duration
 	fixLimit               time.Duration
 	captureCredentialCheck func() func(context.Context, *sql.DB) (bool, error)
+	archiveSpace           func(*os.Root, *os.Root, spaceNeed) error
+	scrypt                 chan struct{}
 }
 
 func NewService(st *store.Store, dataDir, mode string, lg *slog.Logger) *Service {
 	return &Service{store: st, dataDir: dataDir, mode: mode, log: lg,
-		drainLimit: drainTimeout, fixLimit: snapshotTimeout}
+		drainLimit: drainTimeout, fixLimit: snapshotTimeout, archiveSpace: checkSpace, scrypt: make(chan struct{}, 1)}
 }
 
 // SetCredentialCheck 在装配期注入 V.PS 轮换结果检查。
@@ -240,7 +242,8 @@ func PublicError(err error) string {
 	if errors.Is(err, config.ErrSiteIconTypeMismatch) {
 		return fmt.Sprintf("%s。请在面板配置中替换站点图标或恢复默认图标后重试", config.ErrSiteIconTypeMismatch)
 	}
-	for _, known := range []error{ErrBusy, ErrStopped, ErrDrainTimeout, ErrFixTimeout, ErrDatabaseLimit, ErrExpandedLimit, ErrMode, ErrRotation, ErrInvalidMode} {
+	for _, known := range []error{ErrBusy, ErrStopped, ErrDrainTimeout, ErrFixTimeout, ErrDatabaseLimit, ErrExpandedLimit,
+		ErrMode, ErrRotation, ErrInvalidMode, ErrArchiveLimit, ErrArchivePassword} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
