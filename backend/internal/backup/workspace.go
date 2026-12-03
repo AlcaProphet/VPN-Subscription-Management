@@ -30,6 +30,11 @@ func openWorkDirectory(dataDir string) (*os.Root, error) {
 	return work, nil
 }
 
+// OpenRestoreDirectory 验证恢复根的权限与同卷改名能力。
+func OpenRestoreDirectory(dataDir string) (*os.Root, error) {
+	return openWorkDirectory(dataDir)
+}
+
 func openArchiveDirectory(dataDir, override string) (*os.Root, error) {
 	data, err := filepath.EvalSymlinks(dataDir)
 	if err != nil {
@@ -101,6 +106,11 @@ func openPrivateDirectory(name string) (*os.Root, error) {
 	if err := os.Mkdir(name, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
+	return OpenPrivateDirectory(name)
+}
+
+// OpenPrivateDirectory 打开已有的应用私有目录，拒绝错误权限、属主及链接。
+func OpenPrivateDirectory(name string) (*os.Root, error) {
 	info, err := os.Lstat(name)
 	if err != nil {
 		return nil, err

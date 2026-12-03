@@ -47,6 +47,12 @@ func bodyLimitMiddleware(cfg *config.Service) gin.HandlerFunc {
 		ctx := c.Request.Context()
 		var limit int64
 		switch {
+		case path == restoreUpload:
+			// 专用流式接收在授权和卷容量检查后计算实际字节上限。
+			c.Next()
+			return
+		case isRestorePath(path):
+			limit = 16 << 10
 		case path == "/api/setup/import" || path == "/api/admin/settings/import":
 			limit = MaxImportRequestBodyBytes
 		case strings.HasPrefix(path, "/api/admin/platforms/:id/installers"):
@@ -62,6 +68,15 @@ func bodyLimitMiddleware(cfg *config.Service) gin.HandlerFunc {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		c.Next()
+	}
+}
+
+func restoreNoStore() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isRestorePath(c.Request.URL.Path) {
+			c.Header("Cache-Control", "no-store")
+		}
 		c.Next()
 	}
 }

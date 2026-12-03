@@ -37,6 +37,10 @@ type spaceError struct {
 	required, available uint64
 }
 
+var ErrInsufficientSpace = errors.New("备份或恢复空间不足")
+
+func (e *spaceError) Unwrap() error { return ErrInsufficientSpace }
+
 func (e *spaceError) Error() string {
 	return fmt.Sprintf("%s卷可用空间不足（需要 %d 字节，可用 %d 字节）", e.volume, e.required, e.available)
 }

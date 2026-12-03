@@ -33,9 +33,9 @@ type RestoreAddressChange struct {
 
 // RestoreAddresses 只包含已通过校验的地址。LoginBaseURL 给出浏览器发起候选登录的站点入口。
 type RestoreAddresses struct {
-	FrontendURL  string
-	LoginBaseURL string
-	CallbackURL  string
+	FrontendURL  string `json:"frontend_url"`
+	LoginBaseURL string `json:"login_base_url"`
+	CallbackURL  string `json:"callback_url"`
 }
 
 // CheckRestoreAddresses 只校验已有站点地址。需要 OIDC 时须能解析最终回调。

@@ -35,6 +35,7 @@ import (
 	"vpn-sub/internal/proxytrust"
 	"vpn-sub/internal/ratelimit"
 	"vpn-sub/internal/response"
+	"vpn-sub/internal/restore"
 	"vpn-sub/internal/rule"
 	"vpn-sub/internal/setup"
 	"vpn-sub/internal/share"
@@ -80,6 +81,7 @@ type Server struct {
 	mailResultLog   *mail.ResultLog            // R32-03：终态结果旁路 writer 与持久化查询
 	providerTraffic *providertraffic.Collector // Build41 Step 4：正常服务的采集生命周期
 	backups         *backup.Service
+	restoreWindow   *restore.Window
 	// 后续 Step 的 Handler 经构造函数追加注入（setup/oidc...）
 }
 
@@ -91,10 +93,12 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	if err := applyTrustProxy(engine, trust); err != nil {
 		return nil, err
 	}
-	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), backupGate(st.Admission()),
-		bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg))
+	backupSvc := backup.NewService(st, dataDir, mode, lg)
+	window := restore.NewWindow(st, backupSvc, dataDir, mode, lg)
+	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), restoreNoStore(), backupGate(st.Admission()),
+		bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg), setupInitializationGate(window))
 	s := &Server{engine: engine, cfg: cfg, store: st, mode: mode, log: lg,
-		httpSrv: newHTTPServer(":"+port, engine, cfg)}
+		httpSrv: newHTTPServer(":"+port, engine, cfg), restoreWindow: window, backups: backupSvc}
 	detach := func(ctx context.Context, fn func(context.Context)) {
 		// 已提交业务的回调在原请求取消后仍应收尾。
 		bg, release, err := st.Admission().Fork(context.WithoutCancel(ctx))
@@ -121,6 +125,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	RegisterAuthRoutes(engine, &AuthHandler{authSvc: authSvc, userSvc: users, cfg: cfg, resetSvc: resetSvc}, limiter, captchaSvc)
 	// Setup 路由（本 Build Step 5/6）；mode 使用启动值，Production 下拒绝 mock。
 	RegisterSetupRoutes(engine, &SetupHandler{setupSvc: setupSvc, oidcSvc: oidcSvc, mode: mode})
+	registerSetupRestore(engine, window, trust)
 	// OIDC 路由（本 Build Step 6）
 	RegisterOidcRoutes(engine, &OidcHandler{oidcSvc: oidcSvc, authSvc: authSvc, setupSvc: setupSvc, cfg: cfg, trust: trust}, authSvc.SessionMiddleware(), limiter)
 	// 版本组件 + 订阅池路由（Build2 Step 2；会话 + 管理员双中间件）
@@ -488,9 +493,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		}
 		return hints
 	})
-	backupSvc := backup.NewService(st, dataDir, mode, lg)
 	backupSvc.SetCredentialCheck(providerTrafficCollector.CaptureSnapshotCredentialCheck)
-	s.backups = backupSvc
 	RegisterSettingsOpsRoutes(engine, &SettingsOpsHandler{
 		clearSvc: clearSvc, exportSvc: exportSvc, backupSvc: backupSvc, setupSvc: setupSvc, limiter: limiter,
 	}, authSvc.SessionMiddleware(), auth.AdminMiddleware())
@@ -529,7 +532,9 @@ func NewEmergency(st *store.Store, cfg *config.Service, emSvc *emergency.Service
 	if err := applyTrustProxy(engine, trust); err != nil {
 		return nil, err
 	}
-	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg), emergencyGate())
+	window := restore.NewWindow(st, nil, dataDir, mode, lg)
+	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), restoreNoStore(), bodyLimitMiddleware(cfg),
+		loggerContextMiddleware(lg), debugContextMiddleware(cfg), emergencyGate(), setupInitializationGate(window))
 	s := &Server{engine: engine, cfg: cfg, store: st, mode: mode, log: lg,
 		httpSrv: newHTTPServer(":"+port, engine, cfg)}
 	// /health 应急模式返回 503（docker compose 仅状态展示，不触发重启）
@@ -592,9 +597,16 @@ func requestLogger(lg *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		c.Next()
+		requestPath := c.Request.URL.RequestURI()
+		if isRestorePath(c.Request.URL.Path) {
+			requestPath = c.FullPath()
+			if requestPath == "" {
+				requestPath = restorePath
+			}
+		}
 		lg.Info("http_request",
 			"method", c.Request.Method,
-			"path", c.Request.URL.RequestURI(),
+			"path", requestPath,
 			"ip", c.ClientIP(),
 			"status", c.Writer.Status(),
 			"latency_ms", time.Since(start).Milliseconds(),
@@ -630,6 +642,17 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	if s.restoreWindow != nil {
+		stop, err := s.restoreWindow.ListenLocal()
+		if err != nil {
+			return fmt.Errorf("启动部署者恢复控制失败: %w", err)
+		}
+		defer func() {
+			if err := stop(); err != nil {
+				s.log.Warn("关闭部署者恢复控制失败", "err", err)
+			}
+		}()
+	}
 	stopBackups := func() {
 		if s.backups != nil {
 			if done := s.backups.Stop(); done != nil {

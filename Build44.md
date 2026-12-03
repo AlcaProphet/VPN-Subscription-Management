@@ -1,6 +1,6 @@
 # Build44.md — 整站备份、定时备份与 Setup 恢复
 
-> **文档状态**　2026-12-03，v1.8。Step 0～6 已完成本地验收。预检后的候选可以清理短期认证记录、重建版本指针、派生新的会话密钥并接受地址修正。下一步为部署者恢复窗口、空库判定和持久授权。本文以 Design9 v1.9 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
+> **文档状态**　2026-12-03，v1.9。Step 0～7 已完成本地验收。部署者可在空白 Production 目标开启恢复窗口，浏览器使用一次性操作码兑换同一操作的持久授权，并上传备份、修正候选地址和查询状态。下一步为 OIDC-only 管理员候选登录与提交证明。本文以 Design9 v1.9 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
 >
 > **编写基线**　`beta` / `89c6a17`（本地标签 `v4.1.8-beta.1`），嵌入迁移至 `0004`。Design9 在 `8089edf` 记录的测试及 Build43 Step 6 的旧版升级和备份属于历史基线。开始施工时重新记录提交、迁移序列和镜像摘要。[Design9 基线](Design9.md#63-当前代码基线验证) · [Build43 Step 6](Build43.md#step-6-验收记录2026-12-01) · [当前迁移末尾](backend/migrations/0004_provider_traffic_usage.sql)
 >
@@ -19,7 +19,7 @@
 | 4 | `.vpnbackup` 写入、严格流式读取 | §3、§3.1 | ☑ 本地验收通过，见 §6.6 |
 | 5 | 不可信 SQLite 预检、领域合同与前向迁移 | §4.2、§7 | ☑ 本地验收通过，见 §6.7 |
 | 6 | 候选数据、会话签名上下文与地址 | §2、§4.2、§5 | ☑ 本地验收通过，见 §6.8 |
-| 7 | 部署者恢复窗口、空库门槛与持久授权 | §4.1 | ☐ 未开始 |
+| 7 | 部署者恢复窗口、空库门槛与持久授权 | §4.1 | ☑ 本地验收通过，见 §6.9 |
 | 8 | OIDC-only 候选登录与一次性提交证明 | §4.2、§5 | ☐ 未开始 |
 | 9 | 后台任务接管与远端联动写入门禁 | §5、§8.4 | ☐ 未开始 |
 | 10 | 同卷持久提交、回滚与服务生命周期 | §4.3、§8.4 | ☐ 未开始 |
@@ -271,7 +271,7 @@ node scripts/check-md-links.mjs Build44.md Design9.md ExportRelated1.md
   - 首次启动仅含受支持迁移、启动标记、SQLite 自有元数据和迁移内原样预置、正常清空后无业务数据均合格。Quick Start 已配置且无用户、预置被修改、任何业务数据、未知文件或清空后残留版本／公开资源均冲突。原样内置预置与正常清空后空表均通过可重跑测试；允许固定私有目录和空目录。失败指出待核对的目录或领域并保留现场。
   - 操作码校验、消费和单一操作分配在同一个持久变更中完成。并发兑换仅一方成功，进程重启、浏览器刷新、过期与重授权均能验证。丢失凭据时部署者可给同一操作重新授权，旧授权失效。授权 Cookie 使用同源、HttpOnly 和当前 HTTPS 信任边界，Cookie 状态变更检查 Origin／同源；登录回调使用其专用协议校验。上传限流、同一实例操作并发和字节上限均由服务端独立执行。
   - 上传受理时按业务卷余额下调文件上限，并在接收过程中复查预留。接收完成后以实际展开预算衔接 Step 4，已落盘上传文件的占用由文件系统余额反映。空间不足时清理本次上传并保持目标可继续 Setup。
-  - 未授权状态不返回操作 ID、错误细节或任何密钥信息。控制面终态权限只允许读取本次结果。跨会话、跨目标、跨窗口及过期凭据拒绝；响应、URL、错误和访问日志均搜不到操作码、授权值及文件密码。
+  - 未授权状态不返回操作 ID、错误细节或任何密钥信息。控制面终态权限只允许读取本次结果，部署者重开窗口和服务重启均不缩短原操作的 30 分钟查询期。跨会话、跨目标、跨窗口及过期凭据拒绝；响应、URL、错误和访问日志均搜不到操作码、授权值及文件密码。
   - 用同步屏障覆盖快速开始、OIDC Setup、首账号、清空及提交重查与开窗竞态。窗口开启期间普通初始写入暂缓，关闭／过期后须等待已进入切换的操作收尾。模拟 Dev、已配置和恢复记录未决入口拒绝开窗。私有操作记录通过损坏、只读、重启与权限测试。
 - **验证命令**　共同门禁，以及 `(cd backend && go test -race -count=1 ./internal/restore ./internal/setup ./internal/user ./internal/server ./internal/dataclear ./internal/emergency)`。
 
@@ -641,6 +641,39 @@ Go 1.26.11 下通过 `go build ./...`、`go vet ./...`、全量测试和 `errgat
 
 Linux ARM64 下以 `CGO_ENABLED=0` 构建静态服务及恢复、配置测试二进制。在 Alpine 3.24 镜像 `sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf` 中以 `10001:10001`、无网络、私有 tmpfs 运行本步定向用例。候选准备、只读故障重试、损坏会话上下文和旧配置导入用例全部通过。
 
+### 6.9 Step 7 执行记录（2026-12-03）
+
+从干净的 `beta` / `f12639dae8541643c68914a123bf45f6fdf63df2` 开始，迁移链为 `0001–0005`。现有 Step 4 镜像为 `sha256:4a7acd42230aace9998cc64c863a05ae2205101898ca80c5efe96c40de288b4a`。影响范围包括主程序命令和进程生命周期、Setup 及认证入口、清空、生产 SQLite 与业务目录检查、恢复控制和文件传输。实际候选 OIDC 验证与整站切换仍由各自后续步骤实现。
+
+部署者用同一服务身份运行 `/server restore open|issue|reauthorize|close`。`open` 同时签发首个一次性操作码，`issue` 在尚未兑换时替换操作码，`reauthorize` 轮换同一操作的凭据。Unix socket 仅服务身份可访问，并复核连接对端 UID。私有操作记录只保存凭据摘要，兑换、分配操作和授予 Cookie 在同一次持久记录变更中完成。[本地命令](backend/internal/restore/local.go) · [恢复窗口](backend/internal/restore/window.go) · [操作记录](backend/internal/restore/window_record.go)
+
+冻结 `/api/setup/restore` 下的 `GET /availability`、`POST /authorize`、`GET /status`、`POST /upload`、`PUT /address`、`POST /cancel` 和 `POST /commit`。上传使用 `application/octet-stream` 原始文件体，可选 `X-Restore-Password` 请求头携带以无填充 base64url 编码的 UTF-8 密码。代理剥应用前缀时，通过受信的 `X-Forwarded-Prefix` 告知外部路径。现阶段 `commit` 在同一初始化锁内重查目标和候选就绪状态，实际切换由 Step 10 接入。[HTTP 控制面](backend/internal/server/setup_restore.go) · [流式接收](backend/internal/backup/receive.go)
+
+| 用例 | 核验结果 |
+| --- | --- |
+| B44-7A · 空库与文件 | 以当前迁移生成 SQLite 参考。首次安装、SQLite 统计元数据、空目录和正常清空后的目标可开窗。拒绝无用户的已配置站点、变更或缺项的预置、额外迁移、业务数据、未知文件及版本或公开资源残留。用同步屏障验证 Quick Start、OIDC Setup、首账号、清空文件收尾及提交重查。 |
+| B44-7B · 窗口与授权 | 实测 `open`、`issue`、`reauthorize`、`close`，验证并发兑换、码过期、凭据跨进程重启、同一操作重新授权、旧 Cookie 失效和终态查询期限。模拟未决切换时，即使窗口到期也继续禁止初始写入。Dev、应急和非服务身份拒绝。 |
+| B44-7C · HTTP 与凭据 | 验证 host-only Secure、HttpOnly、SameSite=Lax 和代理前缀作用域，拒绝不可信代理、跨源、跨目标及跨窗口凭据。未授权可用性仅提供布尔值。访问日志和 JSON 响应中检索不到操作码、授权值和文件密码。 |
+| B44-7D · 上传与候选 | 验证超限、独立的兑换与上传限流、唯一接收槽、停滞／慢速／总时限、容量下调、写入中余额下跌和失败件清理。候选可在异常上传后重传，重启后继续读取同一候选和已保存的地址。关闭或取消终止在途接收，终态只可查询。 |
+| B44-7E · 记录故障 | 验证目录权限、写入故障后的操作码仍可兑换、损坏记录保留现场、接收中断后仍可在同一授权下重传，以及服务重启后已消费的操作码不可重放。 |
+
+[窗口、并发及重启用例](backend/internal/restore/window_test.go) · [HTTP 信任边界与传输时间用例](backend/internal/server/setup_restore_test.go) · [流式容量故障用例](backend/internal/backup/receive_test.go)
+
+Go 1.26.11 下通过 `go build ./...`、`go vet ./...`、全量测试和 `errgate`，以及恢复、Setup、用户、服务端、清空、应急、备份和 SQLite 八个包的 `go test -race -count=1`。前端 53 个测试文件、503 项通过，生产构建保留既有分块大小提示。Go 格式、差异和 Markdown 链接检查通过。空库定向测试发现额外迁移登记会被查询上限截掉，修正后补验额外版本和空值启动标记。隔离脚本已复验已配置但无用户的目标优先返回 `system_config` 冲突。
+
+隔离 Compose 工程 `b44s7-kpugdkqd` 使用 Linux ARM64 静态镜像 `sha256:e27a7374110d8342ae3ee9fa651f01b13fcdfd028f5b0dfa9f1fba382c665862`，接收和命令以 `10001:10001` 运行。工程包含独立的源、目标、Dev 和应急卷，覆盖真实命令与 HTTP、备份候选修正、两次目标重启及清空后重新开窗。仅回收本工程创建的测试容器和数据卷。构建、脚本和脱敏日志位于 `~/Library/Caches/vpn-sub-build44/step7-f12639d.kpUgdkqD/`。
+
+#### Step 7 复核修正（2026-12-03）
+
+| 用例 | 修正与复验 |
+| --- | --- |
+| B44-7F · 长数据目录 | 修复绝对路径超出 Unix socket 地址长度时 Production 退出的问题。socket 保持在原私有控制目录，Linux 长路径通过目录描述符访问，macOS 使用短私有临时别名。服务端和命令均复核对端 UID，退出经实际控制目录清理 socket。macOS 回归验证启动监听、真实本地命令、第二监听者拒绝和重启。隔离 Linux ARM64 容器以 `10001:10001`、只读根文件系统和长路径测试卷实测 `/health`、`open`、`issue`、`close` 与退出清理。[本地控制](backend/internal/restore/local.go) · [长路径回归](backend/internal/restore/local_test.go) |
+| B44-7G · 重开窗口后查询终态 | 替换当前窗口前持久保留未到期的终态和授权摘要，历史结果只接受对应窗口及入口的原 Cookie 查询。隔离 Compose 验证重开和重启后分别读取新旧操作，旧 Cookie 发起的写请求返回 `401`。定向测试覆盖取消、自然过期、30 分钟边界和到期清理，以及归档后开窗中断、授权作废后再次开窗时拒绝被撤销的凭据。[终态记录](backend/internal/restore/window_record.go) · [窗口回归](backend/internal/restore/window_test.go) |
+
+macOS 独立进程在 229 字节的 socket 路径下通过 `/health` 和本地命令。复跑 Compose 使用当前后端静态二进制，测试镜像为 `sha256:e7c8d19026f6858ab662273a994fc5a1bed8cfa025c3cadfa96d9f1db83f2610`，容器、卷和测试镜像在验收后回收。
+
+Go 1.26.11 下复跑编译、`go vet`、后端全量测试、`errgate` 和 Step 7 八个相关包的竞态测试均通过。前端 503 项测试及生产构建通过，仍有既有的 Vite 分块大小提示。差异、Go 格式和 Markdown 链接检查通过。
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-12-02 | 根据 Design9 v1.4、ExportRelated1 v1.6 和 Build28、Build31、Build43 的执行结构建立 Step 0–16、实施合同和联合验收矩阵。 |
@@ -652,3 +685,5 @@ Linux ARM64 下以 `CGO_ENABLED=0` 构建静态服务及恢复、配置测试二
 | v1.6 | 2026-12-03 | 冻结首版归档格式，记录 Step 4 的往返、分层结束校验、容量故障、大文件 RSS 及隔离容器验收。 |
 | v1.7 | 2026-12-03 | 记录 Step 5 的迁移前缀、候选 SQLite 与领域预检、静态认证及旧库迁移验收。 |
 | v1.8 | 2026-12-03 | 记录 Step 6 的候选准备、会话代次、地址修正与分发回归验收。 |
+| v1.9 | 2026-12-03 | 冻结 Step 7 的部署者命令和 Setup HTTP 契约，记录空目标、并发授权、传输和重启验收。 |
+| v1.10 | 2026-12-03 | 记录 Step 7 长目录启动和重开后终态查询的修复与补充验收。 |

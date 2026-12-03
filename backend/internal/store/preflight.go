@@ -214,7 +214,10 @@ type schemaObject struct {
 }
 
 func compareSchema(ctx context.Context, candidate, reference *sql.DB) error {
-	const schema = `SELECT type, name, tbl_name, sql FROM main.sqlite_schema`
+	return compareSchemaDDL(ctx, candidate, reference, `SELECT type, name, tbl_name, sql FROM main.sqlite_schema`)
+}
+
+func compareSchemaDDL(ctx context.Context, candidate, reference queryer, schema string) error {
 	rows, err := reference.QueryContext(ctx, schema)
 	if err != nil {
 		return ErrCandidateMigration
@@ -266,6 +269,16 @@ func UpdateCandidateSQLite(ctx context.Context, name string, update func(context
 	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
 	defer cancel()
 	return withWritableCandidate(ctx, name, slog.New(slog.DiscardHandler), ErrCandidateSQLite, update)
+}
+
+// ReadCandidateSQLite 只读已经校验且仍由恢复操作独占的候选。
+func ReadCandidateSQLite(ctx context.Context, name string, read func(context.Context, *Store) error) (retErr error) {
+	st, err := openCandidate(ctx, name, false, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return ErrCandidateSQLite
+	}
+	defer func() { retErr = errors.Join(retErr, st.Close()) }()
+	return read(ctx, st)
 }
 
 func withWritableCandidate(ctx context.Context, name string, logger *slog.Logger, storageErr error,

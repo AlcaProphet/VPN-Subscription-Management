@@ -17,6 +17,7 @@ import (
 	"vpn-sub/internal/log"
 	"vpn-sub/internal/pool"
 	"vpn-sub/internal/proxytrust"
+	"vpn-sub/internal/restore"
 	"vpn-sub/internal/server"
 	"vpn-sub/internal/store"
 	"vpn-sub/internal/user"
@@ -25,6 +26,24 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		if len(os.Args) != 3 || os.Args[1] != "restore" {
+			fmt.Fprintln(os.Stderr, "用法: server restore open|issue|reauthorize|close")
+			os.Exit(1)
+		}
+		code, err := restore.RunLocalCommand(context.Background(), envOr("DATA_DIR", "./data"), os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if code != "" {
+			if _, err := fmt.Fprintln(os.Stdout, code); err != nil {
+				fmt.Fprintln(os.Stderr, "无法交付操作码，请重新发码")
+				os.Exit(1)
+			}
+		}
+		return
+	}
 	// 环境变量：APP_MODE(dev|prod 默认 prod)、LOG_LEVEL(默认 info)、LOG_FORMAT(默认 console)、
 	// PORT(默认 8080)、TRUST_PROXY(默认 auto)、DATA_DIR(默认 ./data)、
 	// RESET_ADMIN_PASSWORD（Build3 Step 6：设置后启动即进入应急模式）
