@@ -252,27 +252,41 @@ func compareSchema(ctx context.Context, candidate, reference *sql.DB) error {
 	return nil
 }
 
-func upgradeCandidate(ctx context.Context, name string, migrations fs.FS, names []string, logger *slog.Logger) (retErr error) {
+func upgradeCandidate(ctx context.Context, name string, migrations fs.FS, names []string, logger *slog.Logger) error {
+	return withWritableCandidate(ctx, name, logger, ErrCandidateMigration, func(ctx context.Context, st *Store) error {
+		if err := st.migrate(ctx, migrations, names); err != nil {
+			return ErrCandidateMigration
+		}
+		return nil
+	})
+}
+
+// UpdateCandidateSQLite 仅供独占、已通过预检的工作区使用。回调结束后关闭连接。
+func UpdateCandidateSQLite(ctx context.Context, name string, update func(context.Context, *Store) error) error {
+	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
+	defer cancel()
+	return withWritableCandidate(ctx, name, slog.New(slog.DiscardHandler), ErrCandidateSQLite, update)
+}
+
+func withWritableCandidate(ctx context.Context, name string, logger *slog.Logger, storageErr error,
+	update func(context.Context, *Store) error) (retErr error) {
 	st, err := openCandidate(ctx, name, true, logger)
 	if err != nil {
-		return ErrCandidateMigration
+		return storageErr
 	}
 	defer func() {
 		if err := st.Close(); err != nil {
-			retErr = errors.Join(retErr, ErrCandidateMigration)
+			retErr = errors.Join(retErr, storageErr)
 		}
 	}()
 	var pages int64
 	if err := st.db.QueryRowContext(ctx, `SELECT page_size FROM pragma_page_size()`).Scan(&pages); err != nil || pages <= 0 {
-		return ErrCandidateMigration
+		return storageErr
 	}
 	// 这里的值完全由 SQLite 页尺寸和固定文件上限计算。
 	var limit int64
 	if err := st.db.QueryRowContext(ctx, fmt.Sprintf("PRAGMA max_page_count = %d", maxCandidateDB/pages)).Scan(&limit); err != nil || limit > maxCandidateDB/pages {
-		return ErrCandidateMigration
+		return storageErr
 	}
-	if err := st.migrate(ctx, migrations, names); err != nil {
-		return ErrCandidateMigration
-	}
-	return nil
+	return update(ctx, st)
 }

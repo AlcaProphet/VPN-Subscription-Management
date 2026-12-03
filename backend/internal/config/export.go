@@ -150,7 +150,7 @@ func (s *ExportService) SetPostImportRebindReconcile(fn func(ctx context.Context
 }
 
 // Export 导出：导出密码（≥8）→ Argon2id 派生密钥 + AES-256-GCM 加密整个配置文件 → 返回密文供下载。
-// 内容含全部系统配置（含签名密钥与敏感密文——密文原样导出，导入侧原样落库）+ 站点信息（ICON base64）
+// 内容含业务配置（含签名密钥与原始敏感密文）及站点图标。
 func (s *ExportService) Export(ctx context.Context, password string) ([]byte, error) {
 	if s.mode != "prod" {
 		return nil, ErrModeRestricted
@@ -158,7 +158,8 @@ func (s *ExportService) Export(ctx context.Context, password string) ([]byte, er
 	if utf8.RuneCountInString(password) < MinExportPassword {
 		return nil, fmt.Errorf("%w: 导出密码至少 8 字符", ErrBadRequest)
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT key, value FROM system_config`)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT key, value FROM system_config WHERE key NOT IN (?, ?, ?)`,
+		keySessionGeneration, KeyRestoreAuthRevision, KeyRecoveryTakeover)
 	if err != nil {
 		return nil, fmt.Errorf("读取系统配置失败: %w", err)
 	}
@@ -267,19 +268,13 @@ func (s *ExportService) Import(ctx context.Context, data []byte, password, confi
 	if err := ValidateImportedAuthUsable(payload.Config); err != nil {
 		return err
 	}
-	// 事务内整体覆盖：先清空全部现有配置键再写入导出内容（导出文件中不存在的键一并清除——严格整体覆盖）
+	// 事务内整体覆盖业务配置，保留目标本次恢复的运行标记。
 	err = s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		if err := s.checkImportProtection(ctx, tx, payload); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM system_config`); err != nil {
+		if err := replaceImportedConfig(ctx, tx, payload.Config); err != nil {
 			return err
-		}
-		for k, v := range payload.Config {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO system_config (key, value) VALUES (?, ?)`, k, v); err != nil {
-				return fmt.Errorf("写入配置键 %s 失败: %w", k, err)
-			}
 		}
 		// 服务器剩余流量功能绑定不进入配置文件：v1 覆盖成功后回到关闭且未绑定，失败由事务回滚保留。
 		if err := clearProviderTrafficTx(ctx, tx); err != nil {
@@ -367,6 +362,24 @@ func (s *ExportService) ImportV2(ctx context.Context, data []byte, password, con
 	return taskID, nil
 }
 
+// replaceImportedConfig 让旧格式完整覆盖业务配置，同时保护目标的会话代次和恢复状态。
+func replaceImportedConfig(ctx context.Context, tx *sql.Tx, cfg map[string]string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM system_config WHERE key NOT IN (?, ?, ?)`,
+		keySessionGeneration, KeyRestoreAuthRevision, KeyRecoveryTakeover); err != nil {
+		return err
+	}
+	for k, v := range cfg {
+		switch k {
+		case keySessionGeneration, KeyRestoreAuthRevision, KeyRecoveryTakeover:
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO system_config (key, value) VALUES (?, ?)`, k, v); err != nil {
+			return fmt.Errorf("写入配置键 %s 失败: %w", k, err)
+		}
+	}
+	return nil
+}
+
 // importV2 在任务体内执行 v2 导入，返回完成提示。
 func (s *ExportService) importV2(ctx context.Context, payload *ExportPayload, confirmWord string, setupMode bool) ([]string, error) {
 	ctx, release, gateErr := s.store.Admission().Files(ctx)
@@ -394,14 +407,8 @@ func (s *ExportService) importV2(ctx context.Context, payload *ExportPayload, co
 		if err := s.checkImportProtection(ctx, tx, payload); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM system_config`); err != nil {
+		if err := replaceImportedConfig(ctx, tx, payload.Config); err != nil {
 			return err
-		}
-		for k, v := range payload.Config {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO system_config (key, value) VALUES (?, ?)`, k, v); err != nil {
-				return fmt.Errorf("写入配置键 %s 失败: %w", k, err)
-			}
 		}
 		// 服务器剩余流量功能绑定不进入配置文件：v2 覆盖成功后回到关闭且未绑定，失败由事务回滚保留。
 		if err := clearProviderTrafficTx(ctx, tx); err != nil {

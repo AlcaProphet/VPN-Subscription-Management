@@ -190,8 +190,8 @@ type Candidate struct {
 func (c *Candidate) Root() *os.Root { return c.root }
 func (c *Candidate) Close() error   { return c.close() }
 
-// ReserveSQLiteMigration 复查候选卷容量，计入回滚日志和迁移临时页。
-func (c *Candidate) ReserveSQLiteMigration(size int64) error {
+// ReserveSQLiteWrite 复查候选卷容量，计入回滚日志和 SQLite 临时页。
+func (c *Candidate) ReserveSQLiteWrite(size int64) error {
 	if err := checkSpace(c.root, nil, spaceNeed{sqliteTemp: 2 * uint64(size)}); err != nil {
 		var space *spaceError
 		if errors.As(err, &space) {

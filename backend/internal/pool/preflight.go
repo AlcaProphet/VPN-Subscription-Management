@@ -9,6 +9,18 @@ import (
 	"vpn-sub/internal/rulespec"
 )
 
+// FinishInterruptedRestoreTasksTx 收尾候选中的源进程任务，保留快照和任务历史。
+func FinishInterruptedRestoreTasksTx(ctx context.Context, tx *sql.Tx) error {
+	const message = "同步任务因整站恢复中断"
+	if _, err := tx.ExecContext(ctx, `UPDATE pool_sync_tasks SET status='failed', error=?, finished_at=CURRENT_TIMESTAMP
+		WHERE status='running'`, message); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE rule_pools SET sync_status='failed', sync_error=?, updated_at=CURRENT_TIMESTAMP
+		WHERE sync_status='running'`, message)
+	return err
+}
+
 // CheckBackupSnapshots 按现行读模型检查快照、Canonical Rule 和跨表归属。
 func CheckBackupSnapshots(ctx context.Context, db *sql.DB) (int64, error) {
 	var id sql.NullInt64

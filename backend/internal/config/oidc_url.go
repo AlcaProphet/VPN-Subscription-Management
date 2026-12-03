@@ -2,6 +2,9 @@
 package config
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,18 +14,124 @@ import (
 // OidcCallbackPath 本站真实注册的 OIDC 回调路径；路由注册与地址校验必须复用同一常量。
 const OidcCallbackPath = "/api/auth/oidc/callback"
 
-// CheckRestoreAddresses 只校验已有站点地址。需要 OIDC 时由调用者要求能推导出回调。
+// RestoreCallbackMode 指定候选的独立回调地址如何处理，零值沿用备份。
+type RestoreCallbackMode string
+
+const (
+	RestoreCallbackKeep     RestoreCallbackMode = "keep"
+	RestoreCallbackDerive   RestoreCallbackMode = "derive"
+	RestoreCallbackExplicit RestoreCallbackMode = "explicit"
+)
+
+var ErrRestoreAddresses = errors.New("请检查恢复的站点地址和 OIDC 回调地址")
+
+type RestoreAddressChange struct {
+	FrontendURL  string
+	CallbackMode RestoreCallbackMode
+	CallbackURL  string
+}
+
+// RestoreAddresses 只包含已通过校验的地址。LoginBaseURL 给出浏览器发起候选登录的站点入口。
+type RestoreAddresses struct {
+	FrontendURL  string
+	LoginBaseURL string
+	CallbackURL  string
+}
+
+// CheckRestoreAddresses 只校验已有站点地址。需要 OIDC 时须能解析最终回调。
 func CheckRestoreAddresses(frontend, callback string, oidcEnabled bool) error {
+	_, err := resolveRestoreAddresses(frontend, callback, oidcEnabled)
+	return err
+}
+
+func resolveRestoreAddresses(frontend, callback string, oidcEnabled bool) (RestoreAddresses, error) {
+	var addresses RestoreAddresses
 	if frontend != "" {
-		if _, err := normalizeAndValidateFrontendURL(frontend); err != nil {
-			return err
+		normalized, err := normalizeAndValidateFrontendURL(frontend)
+		if err != nil {
+			return addresses, ErrRestoreAddresses
 		}
+		addresses.FrontendURL = normalized
 	}
 	if callback != "" || oidcEnabled {
-		_, err := ResolveOidcCallbackURL(callback, frontend)
-		return err
+		resolved, err := ResolveOidcCallbackURL(callback, frontend)
+		if err != nil {
+			return addresses, ErrRestoreAddresses
+		}
+		addresses.CallbackURL = resolved
+		addresses.LoginBaseURL = strings.TrimSuffix(resolved, OidcCallbackPath)
 	}
-	return nil
+	return addresses, nil
+}
+
+// GetRestoreAddressesTx 读取候选当前配置，为需要修正的旧地址返回安全提示。
+func (s *Service) GetRestoreAddressesTx(ctx context.Context, tx *sql.Tx, oidcEnabled bool) (RestoreAddresses, error) {
+	frontend, err := s.GetTx(ctx, tx, KeyFrontendURL)
+	if err != nil {
+		return RestoreAddresses{}, err
+	}
+	callback, err := s.GetTx(ctx, tx, KeyCallbackURL)
+	if err != nil {
+		return RestoreAddresses{}, err
+	}
+	return resolveRestoreAddresses(frontend, callback, oidcEnabled)
+}
+
+// UpdateRestoreAddressesTx 在同一事务校验完整的新地址组合，仅写入明确要求变更的字段。
+func (s *Service) UpdateRestoreAddressesTx(ctx context.Context, tx *sql.Tx, change RestoreAddressChange,
+	archiveCallback string, oidcEnabled bool) (RestoreAddresses, error) {
+	frontend, err := s.GetTx(ctx, tx, KeyFrontendURL)
+	if err != nil {
+		return RestoreAddresses{}, err
+	}
+	currentCallback, err := s.GetTx(ctx, tx, KeyCallbackURL)
+	if err != nil {
+		return RestoreAddresses{}, err
+	}
+	if change.FrontendURL != "" {
+		frontend, err = normalizeAndValidateFrontendURL(change.FrontendURL)
+		if err != nil {
+			return RestoreAddresses{}, ErrRestoreAddresses
+		}
+	}
+	var callback string
+	switch change.CallbackMode {
+	case "", RestoreCallbackKeep:
+		if change.CallbackURL != "" {
+			return RestoreAddresses{}, ErrRestoreAddresses
+		}
+		callback = archiveCallback
+	case RestoreCallbackDerive:
+		if change.CallbackURL != "" {
+			return RestoreAddresses{}, ErrRestoreAddresses
+		}
+	case RestoreCallbackExplicit:
+		callback, err = normalizeAndValidateCallbackURL(change.CallbackURL)
+		if err != nil {
+			return RestoreAddresses{}, ErrRestoreAddresses
+		}
+	default:
+		return RestoreAddresses{}, ErrRestoreAddresses
+	}
+	addresses, err := resolveRestoreAddresses(frontend, callback, oidcEnabled)
+	if err != nil {
+		return RestoreAddresses{}, err
+	}
+	if change.FrontendURL != "" {
+		if err := s.SetTx(ctx, tx, KeyFrontendURL, frontend); err != nil {
+			return RestoreAddresses{}, err
+		}
+	}
+	if callback == "" && (change.CallbackMode == RestoreCallbackDerive || currentCallback != "") {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM system_config WHERE key = ?`, KeyCallbackURL); err != nil {
+			return RestoreAddresses{}, err
+		}
+	} else if currentCallback != callback {
+		if err := s.SetTx(ctx, tx, KeyCallbackURL, callback); err != nil {
+			return RestoreAddresses{}, err
+		}
+	}
+	return addresses, nil
 }
 
 // normalizeAndValidateFrontendURL 校验并规范化前端地址：绝对 http/https、host 非空，

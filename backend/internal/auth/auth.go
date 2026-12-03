@@ -118,7 +118,7 @@ func NewService(cfg *config.Service, users UserSource, lg *slog.Logger) *Service
 	return &Service{cfg: cfg, users: users, log: lg}
 }
 
-// signSession 以给定 signing_key 生成会话凭据；Issue 与 OIDC 事务内签发共用。
+// signSession 以给定会话密钥生成凭据；Issue 与 OIDC 事务内签发共用。
 func signSession(key []byte, userID int64, credVersion int, dur time.Duration) (string, time.Time, error) {
 	now := time.Now()
 	exp := now.Add(dur)
@@ -134,20 +134,22 @@ func signSession(key []byte, userID int64, credVersion int, dur time.Duration) (
 	return token, exp, nil
 }
 
-// Issue 用 signing_key 以 HS256 签名；签发前确保签名密钥存在（Setup 前兜底，不重复生成）
+// Issue 用会话密钥以 HS256 签名，兼容首次签发前生成旧站密钥。
 func (s *Service) Issue(ctx context.Context, userID int64, credVersion int, dur time.Duration) (string, time.Time, error) {
-	key, err := s.cfg.EnsureSigningKey(ctx)
+	key, err := s.cfg.EnsureSessionSigningKey(ctx)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	return signSession(key, userID, credVersion, dur)
 }
 
-// IssueTx 在调用方写事务内读取 signing_key 并签发会话，供 OIDC 流程将“启用/流程守卫 + 签发 + ticket 写入”串行化。
-// 与 Issue 的关键差异：不生成新密钥；签名密钥缺失/读取失败时必须让整个事务失败，不得静默换密钥。
+// IssueTx 在调用方写事务内读取会话密钥，供 OIDC 流程将启用、签发及写入 ticket 串行化。
 func (s *Service) IssueTx(ctx context.Context, tx *sql.Tx, userID int64, credVersion int, dur time.Duration) (string, time.Time, error) {
-	key, err := s.cfg.GetSigningKeyTx(ctx, tx)
+	key, err := s.cfg.GetSessionSigningKeyTx(ctx, tx)
 	if err != nil {
+		if s.log != nil {
+			s.log.Warn("事务内会话签名上下文不可用", "err", err)
+		}
 		return "", time.Time{}, err
 	}
 	return signSession(key, userID, credVersion, dur)
@@ -155,8 +157,11 @@ func (s *Service) IssueTx(ctx context.Context, tx *sql.Tx, userID int64, credVer
 
 // Parse 解析并验签会话凭据
 func (s *Service) Parse(ctx context.Context, tokenStr string) (*Claims, error) {
-	key, err := s.cfg.GetSigningKey(ctx) // 未生成时验签必然失败 → 401
+	key, err := s.cfg.GetSessionSigningKey(ctx)
 	if err != nil {
+		if s.log != nil {
+			s.log.Warn("会话签名上下文不可用", "err", err)
+		}
 		return nil, err
 	}
 	var claims Claims
