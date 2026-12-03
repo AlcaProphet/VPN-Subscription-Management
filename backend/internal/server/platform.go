@@ -199,7 +199,7 @@ func (h *PlatformHandler) delete(c *gin.Context) {
 
 // uploadInstaller 流式透传 c.Request.Body（限流在业务层 LimitReader，禁止整读内存）；追加上传，返回更新后列表
 func (h *PlatformHandler) uploadInstaller(c *gin.Context) {
-	clearReadDeadline(c)
+	defer boundUpload(c)()
 	id, ok := parsePlatformID(c)
 	if !ok {
 		return

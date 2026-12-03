@@ -217,9 +217,14 @@ func (s *InstanceService) DeleteAsync(ctx context.Context, id int64) (string, er
 	if exists == 0 {
 		return "", ErrInstanceNotFound
 	}
+	bg, release, err := s.store.Admission().Fork(ctx)
+	if err != nil {
+		return "", err
+	}
+	bg = context.WithoutCancel(bg)
 	taskID := s.registry.Register(tasks.KindInstanceDelete)
-	bg := context.WithoutCancel(ctx)
 	go func() {
+		defer release()
 		err := s.deleteAndClean(bg, id)
 		if err != nil {
 			s.registry.Fail(taskID, err.Error())

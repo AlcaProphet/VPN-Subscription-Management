@@ -52,6 +52,14 @@ type Rule struct {
 // Create 名称 + 客户端类型 + scheme；标识为空时自动生成（rule- 前缀，见 Design1 §2.2）；自动生成规则 Token。
 // src 允许为 nil（创建空规则实体，供 SR 分流规则装配目标使用）；src 非 nil 时创建并激活首版。
 func (s *Service) Create(ctx context.Context, name, slugVal, clientType string, schemes []string, src version.ContentProvider) (*Rule, error) {
+	if src != nil {
+		fileCtx, release, err := s.store.Admission().Files(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		ctx = fileCtx
+	}
 	if name == "" {
 		return nil, fmt.Errorf("%w: 名称必填", ErrBadRequest)
 	}
@@ -176,6 +184,11 @@ func (s *Service) RefreshToken(ctx context.Context, id int64) (string, error) {
 
 // Delete 级联删版本文件 + Token
 func (s *Service) Delete(ctx context.Context, id int64) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		var exists int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM rules WHERE id = ?`, id).Scan(&exists); err != nil {

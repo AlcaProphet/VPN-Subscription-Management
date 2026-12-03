@@ -87,7 +87,8 @@ func (c UpstreamErrorCategory) Message() string {
 // UpstreamError 只携带受控分类；不包装原始网络或解析错误，
 // 避免调用方通过错误链取得上游正文、凭据或底层地址。
 type UpstreamError struct {
-	Category UpstreamErrorCategory
+	Category          UpstreamErrorCategory
+	rotationUncertain bool
 }
 
 // Error 返回与冻结合同一致的安全提示。

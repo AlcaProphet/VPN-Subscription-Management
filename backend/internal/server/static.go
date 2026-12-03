@@ -94,6 +94,7 @@ func registerStatic(engine *gin.Engine, dataDir string) error {
 			c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 		}
 		clearWriteDeadline(c)
+		defer endTransferOnDrain(c, false)()
 		// 公共读取限定在此目录，目录内的链接不能读取业务卷的私有工作区或归档。
 		http.ServeFileFS(c.Writer, c.Request, root.FS(), filepath.ToSlash(rel))
 	})

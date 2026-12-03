@@ -236,6 +236,11 @@ func (s *ExportService) Export(ctx context.Context, password string) ([]byte, er
 // Import 导入：上传文件 + 导出密码解密 → 校验格式与版本 → 事务内整体覆盖（严格整体覆盖语义，Design1 §3.4.8）。
 // setupMode=true 时（Setup 入口）同事务创建预置默认组与默认平台
 func (s *ExportService) Import(ctx context.Context, data []byte, password, confirmWord string, setupMode bool) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if s.mode != "prod" {
 		return ErrModeRestricted
 	}
@@ -344,9 +349,14 @@ func (s *ExportService) ImportV2(ctx context.Context, data []byte, password, con
 	if s.registry == nil {
 		return "", errors.New("任务注册表未注入")
 	}
+	ctx, release, err := s.store.Admission().Fork(ctx)
+	if err != nil {
+		return "", err
+	}
 	taskID := s.registry.Register(tasks.KindImport)
 	bg := context.WithoutCancel(ctx)
 	go func() {
+		defer release()
 		hints, err := s.importV2(bg, payload, confirmWord, setupMode)
 		if err != nil {
 			s.registry.Fail(taskID, err.Error())
@@ -359,6 +369,11 @@ func (s *ExportService) ImportV2(ctx context.Context, data []byte, password, con
 
 // importV2 在任务体内执行 v2 导入，返回完成提示。
 func (s *ExportService) importV2(ctx context.Context, payload *ExportPayload, confirmWord string, setupMode bool) ([]string, error) {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer release()
 	if confirmWord != ConfirmWordImport {
 		return nil, errors.New("确认词不正确")
 	}

@@ -581,6 +581,11 @@ func (s *AdminService) ClearOidcBinding(ctx context.Context, targetID int64) (ha
 // --- 删除用户（级联 + 五重保护）---
 
 func (s *AdminService) Delete(ctx context.Context, operatorID, targetID int64) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if err := s.checkNotSelf(operatorID, targetID); err != nil { // 禁止删自己
 		return err
 	}

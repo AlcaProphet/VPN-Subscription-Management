@@ -106,6 +106,7 @@ func (h *SettingsOpsHandler) importSetup(c *gin.Context) {
 
 // importCommon 导入公共处理（multipart：file + password + confirm_word）
 func (h *SettingsOpsHandler) importCommon(c *gin.Context, setupMode bool) {
+	defer endTransferOnDrain(c, true)()
 	ctx := c.Request.Context()
 	file, _, err := c.Request.FormFile("file")
 	if err != nil {
@@ -168,12 +169,23 @@ func (h *SettingsOpsHandler) importCommon(c *gin.Context, setupMode bool) {
 
 // backup 备份下载（tar.gz 流式；打包前预检失败时仍返回 500）
 func (h *SettingsOpsHandler) backup(c *gin.Context) {
-	clearWriteDeadline(c)
+	setNoCache(c)
 	c.Header("Content-Disposition", `attachment; filename="vpn-sub-backup-`+time.Now().Format("20060102-150405")+`.tar.gz"`)
 	c.Header("Content-Type", "application/gzip")
 	if err := h.backupSvc.CreateBackup(c.Request.Context(), c.Writer); err != nil {
-		// 流式写出后无法再改状态码；快照/打包失败时此处仍返回 500
-		Fail(c, http.StatusInternalServerError, err.Error())
+		if c.Writer.Written() {
+			log.FromContext(c.Request.Context()).Warn("备份下载中断", "err", err)
+			return
+		}
+		c.Writer.Header().Del("Content-Disposition")
+		switch {
+		case errors.Is(err, backup.ErrBusy):
+			Fail(c, http.StatusConflict, backup.PublicError(err))
+		case errors.Is(err, backup.ErrStopped):
+			Fail(c, http.StatusServiceUnavailable, backup.PublicError(err))
+		default:
+			FailSanitized(c, http.StatusInternalServerError, backup.PublicError(err), err)
+		}
 		return
 	}
 }

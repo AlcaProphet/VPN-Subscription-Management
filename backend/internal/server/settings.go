@@ -285,6 +285,7 @@ func (h *SettingsHandler) getSite(c *gin.Context) {
 
 // saveSite multipart：名称 + ICON 文件可选（≤2MB，png/jpeg/webp/ico）
 func (h *SettingsHandler) saveSite(c *gin.Context) {
+	defer endTransferOnDrain(c, true)()
 	name := c.PostForm("site_name")
 	if name == "" {
 		Fail(c, http.StatusBadRequest, "站点名称必填")

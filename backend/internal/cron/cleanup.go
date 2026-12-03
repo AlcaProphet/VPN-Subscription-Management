@@ -2,30 +2,19 @@
 package cron
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"time"
+
+	"vpn-sub/internal/admission"
+	"vpn-sub/internal/store"
 )
 
 // StartAccessLogCleanup 访问日志 90 天自动清理（Design1 §3.4.9）：每日巡检一次；
 // 返回 stop 函数供优雅退出时调用
-func StartAccessLogCleanup(db *sql.DB, lg *slog.Logger) (stop func()) {
-	ticker := time.NewTicker(24 * time.Hour)
-	done := make(chan struct{})
-	go func() {
-		// 启动即先清理一次（历史遗留日志）
-		cleanupOnce(db, lg)
-		for {
-			select {
-			case <-ticker.C:
-				cleanupOnce(db, lg)
-			case <-done:
-				ticker.Stop()
-				return
-			}
-		}
-	}()
-	return func() { close(done) }
+func StartAccessLogCleanup(st *store.Store, lg *slog.Logger) (stop func()) {
+	return startDailyCleanup(st.Admission(), func(context.Context) { cleanupOnce(st.DB(), lg) })
 }
 
 // cleanupOnce 删除 90 天前的访问日志
@@ -37,22 +26,8 @@ func cleanupOnce(db *sql.DB, lg *slog.Logger) {
 }
 
 // StartMailResultCleanup 邮件终态结果保留 90 天：启动即清理，此后每日巡检一次。
-func StartMailResultCleanup(db *sql.DB, lg *slog.Logger) (stop func()) {
-	ticker := time.NewTicker(24 * time.Hour)
-	done := make(chan struct{})
-	go func() {
-		cleanupMailResultsOnce(db, lg)
-		for {
-			select {
-			case <-ticker.C:
-				cleanupMailResultsOnce(db, lg)
-			case <-done:
-				ticker.Stop()
-				return
-			}
-		}
-	}()
-	return func() { close(done) }
+func StartMailResultCleanup(st *store.Store, lg *slog.Logger) (stop func()) {
+	return startDailyCleanup(st.Admission(), func(context.Context) { cleanupMailResultsOnce(st.DB(), lg) })
 }
 
 func cleanupMailResultsOnce(db *sql.DB, lg *slog.Logger) {
@@ -63,22 +38,30 @@ func cleanupMailResultsOnce(db *sql.DB, lg *slog.Logger) {
 }
 
 // StartResetTokenCleanup 每日清理过期/已使用的密码重置令牌。
-func StartResetTokenCleanup(db *sql.DB, lg *slog.Logger) (stop func()) {
+func StartResetTokenCleanup(st *store.Store, lg *slog.Logger) (stop func()) {
+	return startDailyCleanup(st.Admission(), func(context.Context) { cleanupResetTokensOnce(st.DB(), lg) })
+}
+
+func startDailyCleanup(gate *admission.Gate, run func(context.Context)) func() {
+	ctx, cancel := context.WithCancel(context.Background())
 	ticker := time.NewTicker(24 * time.Hour)
-	done := make(chan struct{})
 	go func() {
-		cleanupResetTokensOnce(db, lg)
+		defer ticker.Stop()
 		for {
+			cleanupCtx, release, err := gate.Background(ctx)
+			if err != nil {
+				return
+			}
+			run(cleanupCtx)
+			release()
 			select {
 			case <-ticker.C:
-				cleanupResetTokensOnce(db, lg)
-			case <-done:
-				ticker.Stop()
+			case <-ctx.Done():
 				return
 			}
 		}
 	}()
-	return func() { close(done) }
+	return cancel
 }
 
 // cleanupResetTokensOnce 删除过期或已使用的密码重置令牌。

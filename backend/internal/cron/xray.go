@@ -15,18 +15,22 @@ import (
 // runXrayCollect 执行一轮采集与配额检查；返回是否真正执行（受间隔与高级模式开关约束）。
 // lastRun 由调用方持有并在执行成功后更新，便于测试与定时任务共用。
 func runXrayCollect(st *store.Store, instSvc *xray.InstanceService, syncSvc *xray.SyncService, extSvc *xray.ExtService, cfg *config.Service, lg *slog.Logger, lastRun *time.Time) bool {
-	interval := cfg.GetInt(context.Background(), "xray_collect_interval_minutes", 10)
+	ctx, release, err := st.Admission().Business(context.Background())
+	if err != nil {
+		return false
+	}
+	defer release()
+	interval := cfg.GetInt(ctx, "xray_collect_interval_minutes", 10)
 	if interval < 1 {
 		interval = 1
 	}
 	if !lastRun.IsZero() && time.Since(*lastRun) < time.Duration(interval)*time.Minute {
 		return false
 	}
-	if !cfg.GetBool(context.Background(), config.KeyAdvancedMode, false) {
+	if !cfg.GetBool(ctx, config.KeyAdvancedMode, false) {
 		return false
 	}
 	*lastRun = time.Now()
-	ctx := context.Background()
 	instances, err := instSvc.List(ctx)
 	if err != nil {
 		lg.Error("读取 Xray 实例列表失败", "err", err)

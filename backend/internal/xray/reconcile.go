@@ -248,9 +248,14 @@ func (s *SyncService) CredentialsOne(ctx context.Context, item ReconcileItem) er
 	return s.pushUserTarget(ctx, *item.UserID, target)
 }
 func (s *SyncService) RepairPushAsync(ctx context.Context, instanceID int64) (string, error) {
+	bg, release, err := s.store.Admission().Fork(ctx)
+	if err != nil {
+		return "", err
+	}
+	bg = context.WithoutCancel(bg)
 	taskID := s.registry.Register(tasks.KindReconcileExec)
-	bg := context.WithoutCancel(ctx)
 	go func() {
+		defer release()
 		res, err := s.Reconcile(bg, instanceID)
 		if err != nil {
 			s.registry.Fail(taskID, err.Error())
@@ -274,9 +279,14 @@ func (s *SyncService) RepairPushAsync(ctx context.Context, instanceID int64) (st
 
 // CleanOrphansAsync 异步清理显式勾选的孤儿账号。
 func (s *SyncService) CleanOrphansAsync(ctx context.Context, instanceID int64, emails []string) (string, error) {
+	bg, release, err := s.store.Admission().Fork(ctx)
+	if err != nil {
+		return "", err
+	}
+	bg = context.WithoutCancel(bg)
 	taskID := s.registry.Register(tasks.KindReconcileExec)
-	bg := context.WithoutCancel(ctx)
 	go func() {
+		defer release()
 		success, failed := 0, 0
 		for _, email := range emails {
 			tags, err := s.instanceTags(bg, instanceID)
@@ -304,9 +314,14 @@ func (s *SyncService) CleanOrphansAsync(ctx context.Context, instanceID int64, e
 
 // RepairCredentialsAsync 异步修复勾选项凭据。
 func (s *SyncService) RepairCredentialsAsync(ctx context.Context, instanceID int64, items []ReconcileItem) (string, error) {
+	bg, release, err := s.store.Admission().Fork(ctx)
+	if err != nil {
+		return "", err
+	}
+	bg = context.WithoutCancel(bg)
 	taskID := s.registry.Register(tasks.KindReconcileExec)
-	bg := context.WithoutCancel(ctx)
 	go func() {
+		defer release()
 		success, skipped, failed := 0, 0, 0
 		for _, item := range items {
 			err := s.CredentialsOne(bg, item)

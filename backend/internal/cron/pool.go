@@ -128,7 +128,12 @@ func StartPoolAutoSync(st *store.Store, poolSvc *pool.Service, lg *slog.Logger) 
 	}
 
 	run := func() {
-		runPoolAutoSync(context.Background(), deps, time.Now().UTC(), state, lg)
+		ctx, release, err := st.Admission().Business(context.Background())
+		if err != nil {
+			return
+		}
+		defer release()
+		runPoolAutoSync(ctx, deps, time.Now().UTC(), state, lg)
 	}
 
 	go func() {
@@ -147,25 +152,10 @@ func StartPoolAutoSync(st *store.Store, poolSvc *pool.Service, lg *slog.Logger) 
 }
 
 // StartSyncHistoryCleanup 每日全局清理超过 7 天的终态同步历史；返回 stop 函数。
-func StartSyncHistoryCleanup(poolSvc *pool.Service, lg *slog.Logger) (stop func()) {
-	ticker := time.NewTicker(24 * time.Hour)
-	done := make(chan struct{})
-	run := func() {
-		if _, err := poolSvc.CleanupOldTasks(context.Background()); err != nil {
+func StartSyncHistoryCleanup(st *store.Store, poolSvc *pool.Service, lg *slog.Logger) (stop func()) {
+	return startDailyCleanup(st.Admission(), func(ctx context.Context) {
+		if _, err := poolSvc.CleanupOldTasks(ctx); err != nil {
 			lg.Error("清理同步历史失败", "err", err)
 		}
-	}
-	go func() {
-		run() // 启动即先清理一次历史遗留
-		for {
-			select {
-			case <-ticker.C:
-				run()
-			case <-done:
-				ticker.Stop()
-				return
-			}
-		}
-	}()
-	return func() { close(done) }
+	})
 }

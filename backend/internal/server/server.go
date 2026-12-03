@@ -65,12 +65,6 @@ func FailSanitized(c *gin.Context, httpStatus int, publicMsg string, internalErr
 	response.FailSanitized(c, httpStatus, publicMsg, internalErr)
 }
 
-// detach 将事务提交后的副作用回调放入后台 goroutine，并解除请求 Context 的取消绑定。
-func detach(ctx context.Context, fn func(context.Context)) {
-	bg := context.WithoutCancel(ctx)
-	go fn(bg)
-}
-
 type Server struct {
 	engine          *gin.Engine
 	httpSrv         *http.Server
@@ -85,6 +79,7 @@ type Server struct {
 	activityLog     *mail.ActivityLog          // R32-02：短期邮件发送日志，供日志 API 使用
 	mailResultLog   *mail.ResultLog            // R32-03：终态结果旁路 writer 与持久化查询
 	providerTraffic *providertraffic.Collector // Build41 Step 4：正常服务的采集生命周期
+	backups         *backup.Service
 	// 后续 Step 的 Handler 经构造函数追加注入（setup/oidc...）
 }
 
@@ -96,9 +91,22 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	if err := applyTrustProxy(engine, trust); err != nil {
 		return nil, err
 	}
-	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg))
+	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), backupGate(st.Admission()),
+		bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg))
 	s := &Server{engine: engine, cfg: cfg, store: st, mode: mode, log: lg,
 		httpSrv: newHTTPServer(":"+port, engine, cfg)}
+	detach := func(ctx context.Context, fn func(context.Context)) {
+		// 已提交业务的回调在原请求取消后仍应收尾。
+		bg, release, err := st.Admission().Fork(context.WithoutCancel(ctx))
+		if err != nil {
+			lg.Warn("后台回调未取得业务准入", "err", err)
+			return
+		}
+		go func() {
+			defer release()
+			fn(bg)
+		}()
+	}
 	registerHealth(engine)
 	// 依赖装配：auth/setup/oidc/captcha/ratelimit 服务（构造注入）
 	authSvc := auth.NewService(cfg, users, lg)
@@ -337,7 +345,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		return nil, fmt.Errorf("装配邮件结果日志失败: %w", err)
 	}
 	activityLog.SetResultRecorder(mailResultLog)
-	mailDispatcher, err := mail.NewDispatcher(mailSvc, activityLog, lg)
+	mailDispatcher, err := mail.NewDispatcher(mailSvc, activityLog, lg, st.Admission())
 	if err != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -480,7 +488,9 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		}
 		return hints
 	})
-	backupSvc := backup.NewService(st, dataDir, lg)
+	backupSvc := backup.NewService(st, dataDir, mode, lg)
+	backupSvc.SetCredentialCheck(providerTrafficCollector.CaptureSnapshotCredentialCheck)
+	s.backups = backupSvc
 	RegisterSettingsOpsRoutes(engine, &SettingsOpsHandler{
 		clearSvc: clearSvc, exportSvc: exportSvc, backupSvc: backupSvc, setupSvc: setupSvc, limiter: limiter,
 	}, authSvc.SessionMiddleware(), auth.AdminMiddleware())
@@ -567,6 +577,10 @@ func loggerContextMiddleware(lg *slog.Logger) gin.HandlerFunc {
 // response.Fail 只读取当前请求上下文，不使用包级可变回调，保证多 Server 实例隔离。
 func debugContextMiddleware(cfg *config.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if embeddedPage(c) {
+			c.Next()
+			return
+		}
 		enabled := cfg.GetBool(c.Request.Context(), "debug_mode", false)
 		c.Request = c.Request.WithContext(response.WithDebug(c.Request.Context(), enabled))
 		c.Next()
@@ -616,6 +630,20 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	stopBackups := func() {
+		if s.backups != nil {
+			if done := s.backups.Stop(); done != nil {
+				timer := time.NewTimer(5 * time.Second)
+				defer timer.Stop()
+				select {
+				case <-done:
+				case <-timer.C:
+					s.log.Warn("等待备份作业退出超时")
+				}
+			}
+		}
+	}
+	defer stopBackups()
 	// 采集器必须在开始接受管理请求前启动；监听失败或退出时由 defer/显式 Stop 收尾。
 	if s.providerTraffic != nil {
 		if err := s.providerTraffic.Start(ctx); err != nil {
@@ -636,6 +664,9 @@ func (s *Server) Run(ctx context.Context) error {
 	case err := <-errCh:
 		return fmt.Errorf("HTTP 服务异常退出: %w", err)
 	case <-ctx.Done(): // 非阻塞优雅退出：等待在途请求收尾
+		if s.backups != nil {
+			s.backups.Stop()
+		}
 		if s.stopXrayCollect != nil {
 			s.stopXrayCollect()
 		}

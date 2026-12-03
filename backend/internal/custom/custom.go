@@ -54,6 +54,11 @@ type CustomOwnerInfo struct {
 // Upsert 上传/覆盖——每用户每平台最多一份，再次上传即覆盖：
 // 复用原记录与标识，仅创建新版本（Token 复用键 user+platform+custom_sub_id 保持稳定，Design1 §2.3）
 func (s *Service) Upsert(ctx context.Context, userID, platformID int64, src version.ContentProvider) (*Custom, error) {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer release()
 	if userID <= 0 || platformID <= 0 {
 		return nil, fmt.Errorf("%w: 用户与平台必填", ErrBadRequest)
 	}
@@ -127,6 +132,11 @@ func (s *Service) rollbackEmptyRecord(ctx context.Context, id int64) {
 
 // Delete 级联删 custom_sub_id 指向的 Token + 版本文件；用户下次访问首页重新生成无标识 Token
 func (s *Service) Delete(ctx context.Context, userID, platformID int64) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	var id int64
 	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx,

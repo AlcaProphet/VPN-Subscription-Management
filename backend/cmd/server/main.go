@@ -102,7 +102,7 @@ func main() {
 	defer stopPoolSync()
 
 	// 同步历史 7 天全局自动清理（独立于单池同步完成副作用）
-	stopSyncCleanup := cron.StartSyncHistoryCleanup(poolSvc, logger)
+	stopSyncCleanup := cron.StartSyncHistoryCleanup(st, poolSvc, logger)
 	defer stopSyncCleanup()
 
 	// 应急模式触发判定（Build3 Step 6）：手动（RESET_ADMIN_PASSWORD）/自动（数据库损坏/关键配置损坏）
@@ -129,13 +129,13 @@ func main() {
 		os.Exit(1)
 	}
 	// 访问日志 90 天自动清理（Build2 Step 4）
-	stopCleanup := cron.StartAccessLogCleanup(st.DB(), logger)
+	stopCleanup := cron.StartAccessLogCleanup(st, logger)
 	defer stopCleanup()
 	// 邮件终态结果 90 天自动清理（R32-03）
-	stopMailResultCleanup := cron.StartMailResultCleanup(st.DB(), logger)
+	stopMailResultCleanup := cron.StartMailResultCleanup(st, logger)
 	defer stopMailResultCleanup()
 	// 密码重置令牌每日清理（低风险硬化 L08）
-	stopResetCleanup := cron.StartResetTokenCleanup(st.DB(), logger)
+	stopResetCleanup := cron.StartResetTokenCleanup(st, logger)
 	defer stopResetCleanup()
 
 	// 信号驱动优雅退出

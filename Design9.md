@@ -1,6 +1,6 @@
 # Design9.md — 整站备份、定时备份与 Setup 恢复
 
-> 2026-12-02，v1.6。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～2 已验收，显式流量排序、受管文件清单和私有工作区已落地。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
+> 2026-12-03，v1.7。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～3 已通过本地验收，在线与维护协调可生成 SQLite 及受管文件固定副本。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
 
 ## 一、入口与用户流程
 
@@ -83,7 +83,7 @@
 
 | 模块 | 当前代码与实施影响 |
 | --- | --- |
-| 备份生成与文件写入 | `CreateBackup` 取得 SQLite 快照后才遍历 `contents/`、`public/`。版本驱逐、安装包删除、用户个人订阅清理及整站清空会在数据库提交后删除文件，站点图标也有单独的文件写入与配置更新。备份协调须覆盖这些完整的数据库与文件操作，快照与文件副本就绪后即可释放协调。新流程用私有工作区，快照失败时停止，归档及加密层成功结束后才交给浏览器下载。[备份服务](backend/internal/backup/backup.go#L30) · [版本写入](backend/internal/version/version.go#L136) · [安装包删除](backend/internal/platform/platform.go#L562) · [图标设置](backend/internal/config/admin.go#L947) · [用户删除](backend/internal/user/admin.go#L583) · [整站清空](backend/internal/dataclear/dataclear.go#L85) |
+| 备份生成与文件写入 | Build44 Step 3 的快照服务在私有工作区固定独立 SQLite 副本及其声明的受管文件，随后释放业务暂停。版本驱逐、安装包删除、用户个人订阅清理、整站清空和站点图标的写库及文件收尾共用准入。旧下载从固定副本生成 tar.gz。新控制面在归档及加密层成功结束后交付产物。[快照服务](backend/internal/backup/snapshot.go) · [旧下载](backend/internal/backup/backup.go) |
 | Setup 准入与初始化互斥 | `IsConfigured` 读取配置标记，快速开始和 OIDC Setup 会创建默认组、平台与配置。首账号注册也会写入目标库。恢复窗口关闭上述入口准入，并在提交前核对首次启动或清空后空库的数据库和文件状态。正常的新站初始化继续调用 `SeedPresetsTx`。恢复流程沿用归档中的组、平台和用户。[Setup 服务](backend/internal/setup/setup.go#L33) · [首账号注册](backend/internal/user/user.go#L102) · [内置代理组](backend/migrations/0001_initial_schema.sql#L426) · [运行模式记录](backend/cmd/server/main.go#L79) |
 | 服务生命周期与恢复记录 | 当前 `main` 先打开业务库再装配服务，正常 `/health` 路由固定返回 200，通用任务注册表保存在内存。需在打开业务库前接入持久恢复记录，并在切换时停止旧实例的写入、关闭 SQLite 连接、处理 WAL/SHM、重开数据和检查业务就绪。Setup 通过恢复记录查询跨重启的最终结果。现有 `StartupCheck` 对部分版本归属或指针错误只记录日志或跳过，恢复预检须严格核对相关文件与业务引用。[启动入口](backend/cmd/server/main.go#L48) · [服务退出](backend/internal/server/server.go#L606) · [URL 健康检查](backend/internal/server/health.go#L11) · [任务注册表](backend/internal/tasks/registry.go#L38) · [版本自检](backend/internal/version/version.go#L571) |
 | 资料、下载与登录会话 | 全量快照和引用文件承载全部用户资料与个人订阅。预检在 SQLite 外键检查外核对 `users.group_id`、多类版本归属及 Token 关联。普通登录的 `Issue`、OIDC 事务内的 `IssueTx` 和 `Parse` 当前直接使用 `signing_key`，三条路径均需接入新的会话签名上下文。业务密文继续使用快照中的原密钥，长期下载沿用现有 Token 解析。换域名复用现有地址校验和回调推导，在隔离库应用地址变更。[用户及版本表](backend/migrations/0001_initial_schema.sql) · [下载解析](backend/internal/download/download.go#L64) · [会话服务](backend/internal/auth/auth.go#L115) · [OIDC 签发](backend/internal/oidc/ticket.go#L76) · [地址解析](backend/internal/config/oidc_url.go#L44) |
@@ -166,7 +166,7 @@ npm test -- tests/settings-view.spec.ts tests/import-limit.spec.ts tests/import-
 2. 用独立只读源连接生成 SQLite 副本，按副本解析内容版本和公开资源引用，将对应文件固定在私有工作区。文件已固定便解除暂停，后续哈希、压缩、加密、下载及历史清理由后台执行。初版可按受管文件逐个复制，暂停上限需在多个大文件场景测定。当前图标会原地覆写，直接硬链接不能保证快照字节稳定；若后续采用更短的固定方案，先保证相关资源的提交、替换和删除语义。输出标记实际快照时间，区别于完成及下载时间。
 3. V.PS 轮换排空超时，或协调时已发现上游结果不明、新凭据未能落库，终止本次快照并解除暂停，现有轮换收尾不受快照取消影响。已收到的新凭据仍按独立提交时限处理。当凭据无法确认时，保留最近成功读数，并按既有账号重绑流程处理。快照一致性限于本站的数据库和文件，快照后发生的轮换仍可能导致历史备份里的凭据失效。[V.PS 独立提交](backend/internal/providertraffic/token.go#L90)
 4. Build44 Step 1 已通过前向迁移 `0005` 给云服务商主机及 V.PS 账号写入显式排序字段。主机按迁移前提供方目录顺序分组并保留各组内顺序。V.PS 账号按迁移时管理 API 的顺序回填。未绑定主机的账号在前，保持原账号行顺序。已绑定账号按其最早绑定主机在旧列表中的位置排列。升级后管理 API、账号卡片和可选账号下拉框共用持久顺序，下拉框继续执行现有账号可选资格。换绑、解绑及重新加载均保持已有账号位置。新增账号或主机在写事务中分配所属范围的末尾位置，删除不重排存量。隐式 `rowid` 只用于旧库回填。升级和 SQLite 副本已验收排序与首页读数归属，整站备份及 Setup 恢复继续核对相同口径。[Step 1 验收](Build44.md#62-step-1-执行记录2026-12-02) · [管理读模型](backend/internal/providertraffic/service.go#L676) · [SQLite rowid 稳定性](https://sqlite.org/rowidtable.html)
-5. 当前共享 SQLite 池只允许一个连接。合成库验证独立只读连接可在共享池被占用时执行 `VACUUM INTO` 和驱动 Online Backup API，副本均保留非法 UTF-8 密钥、业务密文及样本中带间隔的 `rowid`。样本结果不改变 SQLite 对隐式行号的合同。独立连接、暂停时长和快照时点仍须用真实 HTTP 并发负载验收。[共享连接池](backend/internal/store/store.go#L58) · [SQLite VACUUM INTO](https://sqlite.org/lang_vacuum.html) · [SQLite Online Backup](https://sqlite.org/backup.html)
+5. 当前共享 SQLite 池只允许一个连接。Build44 Step 3 使用独立只读连接执行 `VACUUM INTO`。`snapshot_at` 在 SQLite 语句启动时记录，读事务由 SQLite 在该语句内固定。`resumed_at` 在放行业务后记录。本地真实 HTTP 已验证在线和维护准入，另用 664 MiB 安装包合集验证固定阶段的并发数据库读写。发布候选的负载和容器环境由 Step 15 复验。[独立连接](backend/internal/store/snapshot.go) · [Step 3 本地验收](Build44.md#65-step-3-执行记录2026-12-03) · [SQLite VACUUM INTO](https://sqlite.org/lang_vacuum.html)
 
 ### 8.2 管理界面、下载与恢复反馈
 
@@ -204,3 +204,4 @@ npm test -- tests/settings-view.spec.ts tests/import-limit.spec.ts tests/import-
 | v1.4 | 2026-12-01 | 补齐独立审核发现。确认恢复窗口与操作码、OIDC-only 原管理员登录后提交、接管前联动写入暂缓、显式流量排序、夏令时重复分钟只执行一次，以及两种包携带定时密码的风险提示。补充归档和实际 schema 校验、断电恢复、磁盘预算及旧版回退验收。 |
 | v1.5 | 2026-12-02 | 按 Build44 Step 0 的隔离浏览器复现和用户确认，冻结管理 API 的回填口径及卡片、下拉框的持久顺序。记录独立 SQLite 快照连接权限、归档限制及部署侧本地运维入口。 |
 | v1.6 | 2026-12-02 | 同步 Build44 Step 1～2 已落地的排序迁移和私有目录约束，补充图标共用类型校验和旧站处理方式。 |
+| v1.7 | 2026-12-03 | 同步 Build44 Step 3 的快照服务、独立 SQLite 连接和业务恢复时点。 |

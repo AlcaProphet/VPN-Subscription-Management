@@ -2,8 +2,10 @@ package providertraffic
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -20,10 +22,11 @@ type cachedAccessToken struct {
 }
 
 type accountSession struct {
-	gate    chan struct{}
-	users   int
-	retired bool
-	token   cachedAccessToken
+	gate              chan struct{}
+	users             int
+	retired           bool
+	token             cachedAccessToken
+	uncertainRevision string
 }
 
 // accountSessionFor 为账号的当前及等候链保留同一个续期锁，调用方持有 mu。
@@ -43,6 +46,9 @@ func (c *Collector) syncAccountSessions(settings Settings) {
 		session.retired = !exists
 		if session.token.revision != revision {
 			session.token = cachedAccessToken{}
+		}
+		if session.uncertainRevision != revision {
+			session.uncertainRevision = ""
 		}
 		if !exists && session.users == 0 {
 			delete(c.accounts, id)
@@ -91,35 +97,75 @@ func (c *Collector) accountAccess(ctx context.Context, binding ProviderBinding, 
 	if err != nil {
 		return "", nil, err
 	}
-	pair, err := adapter.rotate(ctx, refresh, check)
+	release, err := adapter.reserve(ctx)
 	if err != nil {
+		return "", nil, err
+	}
+	finish, err := c.svc.store.Admission().Rotation(ctx)
+	if err != nil {
+		release()
+		return "", nil, err
+	}
+	defer finish()
+	if err := check(); err != nil {
+		release()
+		return "", nil, err
+	}
+	pair, err := adapter.refresh(ctx, refresh)
+	release()
+	if err != nil {
+		var failure *UpstreamError
+		if !errors.As(err, &failure) || failure.rotationUncertain {
+			c.setUncertainRotation(session, binding.accountRevision)
+		}
 		return "", nil, err
 	}
 	commitCtx, cancel := rotationCommitContext(ctx)
 	defer cancel()
 	updated, err := c.svc.updateAccountCredential(commitCtx, binding.AccountID, binding.accountRevision, pair.Refresh)
 	if err != nil {
+		c.setUncertainRotation(session, binding.accountRevision)
 		c.log.Warn("服务器流量续期结果未能入库", "provider", binding.Provider, "err", err)
 		return "", nil, &UpstreamError{Category: collectionRotationUnsaved}
 	}
 	if !updated {
 		return "", nil, ErrDiscarded
 	}
+	c.setUncertainRotation(session, "")
 	// 新 Refresh Token 提交后，采集链再单独复核主机资格以查询资源。
 	c.cacheToken(binding.AccountID, binding.accountRevision, pair.Token)
 	return pair.Token, nil, nil
 }
 
-func (adapter *collectorProvider) rotate(ctx context.Context, refresh string, check func() error) (TokenPair, error) {
-	release, err := adapter.reserve(ctx)
-	if err != nil {
-		return TokenPair{}, err
+func (c *Collector) setUncertainRotation(session *accountSession, revision string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	session.uncertainRevision = revision
+}
+
+// CaptureSnapshotCredentialCheck 在续期排空后、复制 SQLite 之前固定待确认记录。
+// 同时换证且已进入副本的新修订不受旧轮换失败影响。
+func (c *Collector) CaptureSnapshotCredentialCheck() func(context.Context, *sql.DB) (bool, error) {
+	c.mu.Lock()
+	uncertain := make(map[string]string)
+	for id, session := range c.accounts {
+		if session.uncertainRevision != "" {
+			uncertain[id] = session.uncertainRevision
+		}
 	}
-	defer release()
-	if err := check(); err != nil {
-		return TokenPair{}, err
+	c.mu.Unlock()
+	return func(ctx context.Context, db *sql.DB) (bool, error) {
+		for id, revision := range uncertain {
+			var exists bool
+			err := db.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM provider_traffic_accounts WHERE id = ? AND credential_revision = ?
+			)`, id, revision).Scan(&exists)
+			if err != nil || exists {
+				return exists, err
+			}
+		}
+		return false, nil
 	}
-	return adapter.refresh(ctx, refresh)
 }
 
 func (c *Collector) validToken(session *accountSession, revision string) string {

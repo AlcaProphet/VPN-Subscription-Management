@@ -638,6 +638,11 @@ func (c *Collector) finishChain(key hostKey, manual *manualCollection, result Re
 }
 
 func (c *Collector) collect(ctx context.Context, key hostKey, manual *manualCollection, generation uint64) (Result, error) {
+	ctx, release, err := c.svc.store.Admission().Background(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
 	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {
 		if manual != nil {

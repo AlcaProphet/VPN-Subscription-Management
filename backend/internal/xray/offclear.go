@@ -45,6 +45,11 @@ func (s *OffClearService) SetAfterAdvancedOff(fn func(ctx context.Context, targe
 // on=true 同步置位，不推送；on=false 校验 DISABLE 并异步执行 OFF 清空，返回 task_id。
 // 状态翻转与任务登记在同一 BEGIN IMMEDIATE 事务内完成，防止并发重复创建任务。
 func (s *OffClearService) SubmitAdvancedMode(ctx context.Context, on bool, confirmWord string) (string, error) {
+	ctx, leave, err := s.store.Admission().Business(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer leave()
 	current := s.cfg.GetBool(ctx, config.KeyAdvancedMode, false)
 	if on {
 		if current {
@@ -63,7 +68,7 @@ func (s *OffClearService) SubmitAdvancedMode(ctx context.Context, on bool, confi
 		return "", fmt.Errorf("%w: 确认词不正确", config.ErrBadRequest)
 	}
 	var taskID string
-	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+	err = s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		advanced, err := s.cfg.GetTx(ctx, tx, config.KeyAdvancedMode)
 		if err != nil {
 			return err
@@ -84,8 +89,12 @@ func (s *OffClearService) SubmitAdvancedMode(ctx context.Context, on bool, confi
 	if taskID == "" {
 		return "", nil
 	}
-	bg := context.WithoutCancel(ctx)
+	bg, release, err := s.store.Admission().Fork(context.WithoutCancel(ctx))
+	if err != nil {
+		return "", err
+	}
 	go func() {
+		defer release()
 		if err := s.offClear(bg); err != nil {
 			s.registry.Fail(taskID, err.Error())
 			return

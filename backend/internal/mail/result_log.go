@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"vpn-sub/internal/admission"
 )
 
 // ResultLogQueueSize 终态结果旁路写入缓冲容量。
@@ -35,6 +37,7 @@ type ResultRecorder interface {
 // DBProvider 只暴露邮件结果服务装配所需的数据库句柄。
 type DBProvider interface {
 	DB() *sql.DB
+	Admission() *admission.Gate
 }
 
 type resultCommand struct {
@@ -52,9 +55,10 @@ type clearResultCommand struct {
 // ResultLog 提供终态结果的有界旁路写入、查询和有序清空。
 // SQLite 故障只记录 warn，不会反向影响邮件发送。
 type ResultLog struct {
-	db  *sql.DB
-	log *slog.Logger
-	cmd chan resultCommand
+	db   *sql.DB
+	log  *slog.Logger
+	cmd  chan resultCommand
+	gate *admission.Gate
 
 	mu      sync.RWMutex
 	stopped bool
@@ -62,6 +66,10 @@ type ResultLog struct {
 
 // NewResultLog 创建并启动单 writer 终态结果服务。
 func NewResultLog(db *sql.DB, lg *slog.Logger) (*ResultLog, error) {
+	return newResultLog(db, lg, nil)
+}
+
+func newResultLog(db *sql.DB, lg *slog.Logger, gate *admission.Gate) (*ResultLog, error) {
 	if db == nil {
 		return nil, errors.New("邮件结果日志缺少数据库")
 	}
@@ -69,9 +77,10 @@ func NewResultLog(db *sql.DB, lg *slog.Logger) (*ResultLog, error) {
 		lg = slog.Default()
 	}
 	r := &ResultLog{
-		db:  db,
-		log: lg,
-		cmd: make(chan resultCommand, ResultLogQueueSize),
+		db:   db,
+		log:  lg,
+		cmd:  make(chan resultCommand, ResultLogQueueSize),
+		gate: gate,
 	}
 	go r.run()
 	return r, nil
@@ -82,7 +91,7 @@ func NewResultLogFromProvider(provider DBProvider, lg *slog.Logger) (*ResultLog,
 	if provider == nil {
 		return nil, errors.New("邮件结果日志缺少数据库提供者")
 	}
-	return NewResultLog(provider.DB(), lg)
+	return newResultLog(provider.DB(), lg, provider.Admission())
 }
 
 // TryRecord 非阻塞提交一条终态结果；缓冲满或服务停止时允许丢弃。
@@ -251,7 +260,13 @@ func (r *ResultLog) run() {
 }
 
 func (r *ResultLog) insert(record ResultRecord) {
-	_, err := r.db.Exec(`INSERT INTO mail_result_logs
+	release, err := r.gate.FinishQueued(context.Background())
+	if err != nil {
+		r.log.Warn("邮件结果日志未取得写入准入", "err", err)
+		return
+	}
+	defer release()
+	_, err = r.db.Exec(`INSERT INTO mail_result_logs
 		(kind, source, user_id, recipient_masked, result, failure_stage, recorded_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, record.Kind, record.Source, record.UserID,
 		record.RecipientMasked, record.Result, record.FailureStage, record.RecordedAt)

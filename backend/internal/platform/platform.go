@@ -497,6 +497,11 @@ func installerBaseName(name string) bool {
 // 追加式（多安装包并存）；BEGIN IMMEDIATE 事务内：读列表 → 生成唯一新名（O_EXCL 防并发同名）→ 写新文件 →
 // 更新 DB 列表 → 提交后返回更新后列表（任一步失败完整清理，Design1 §4.7）
 func (s *Service) UploadInstaller(ctx context.Context, id int64, body io.Reader, filename string) ([]InstallerFileItem, error) {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer release()
 	ext := filepath.Ext(filepath.Base(filename)) // 路径穿越防护：仅取基名扩展名，丢弃任何目录部分
 	ext = sanitizeExt(ext)
 	if dangerousInstallerExts[ext] {
@@ -564,6 +569,11 @@ func (s *Service) UploadInstaller(ctx context.Context, id int64, body io.Reader,
 
 // DeleteInstallerFile 单独删除一个本地安装包（按磁盘文件名定位）；事务内读列表 → 清条目 → 提交后删文件
 func (s *Service) DeleteInstallerFile(ctx context.Context, id int64, file string) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if filepath.Base(file) != file || file == "" {
 		return ErrBadRequest
 	}
@@ -638,6 +648,11 @@ func sanitizeExt(ext string) string {
 // Delete 级联删除（Design1 §4.4，关键约束）：全部安装包文件 + 全部订阅（含版本文件）+ 指向它们的下载 Token
 // + 全部自定义订阅（含版本文件与 Token）；订阅/自定义订阅按平台唯一条目模型级联清理（R14-22 新语义）
 func (s *Service) Delete(ctx context.Context, id int64) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	var installers []InstallerFileItem
 	var files []string
 	var subIDs, customIDs []int64

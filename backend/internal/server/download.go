@@ -36,6 +36,7 @@ func setNoCache(c *gin.Context) {
 }
 
 func (h *DownloadHandler) userDownload(c *gin.Context) {
+	defer endTransferOnDrain(c, false)()
 	ctx := c.Request.Context()
 	res, entry, err := h.dlSvc.ResolveUserDownload(ctx, c.Query("token"), c.Param("platform"))
 	ip := c.ClientIP()
@@ -70,6 +71,7 @@ func (h *DownloadHandler) userDownload(c *gin.Context) {
 
 // shareDownload 分享下载（Step 5 接通 ResolveShare；附 Content-Disposition）
 func (h *DownloadHandler) shareDownload(c *gin.Context) {
+	defer endTransferOnDrain(c, false)()
 	ctx := c.Request.Context()
 	slug := c.Param("slug")
 	res, entry, err := h.dlSvc.ResolveShare(ctx, c.Query("token"), slug)
@@ -99,6 +101,7 @@ func (h *DownloadHandler) shareDownload(c *gin.Context) {
 
 // ruleDownload 规则下载（Step 6 接通 ResolveRule；附 Content-Disposition）
 func (h *DownloadHandler) ruleDownload(c *gin.Context) {
+	defer endTransferOnDrain(c, false)()
 	ctx := c.Request.Context()
 	slug := c.Param("slug")
 	res, entry, err := h.dlSvc.ResolveRule(ctx, c.Query("token"), slug)

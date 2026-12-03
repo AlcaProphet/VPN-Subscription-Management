@@ -54,30 +54,34 @@ func (c *VPSClient) RefreshToken(ctx context.Context, refreshToken string) (Toke
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return TokenPair{}, newUpstreamError(c.log, ProviderVPS, stageVPSToken, UpstreamUnavailable, 0)
+		return TokenPair{}, c.unknownRotation(UpstreamUnavailable, 0)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		category := vpsHTTPFailureCategory(resp, false)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout ||
+			resp.StatusCode >= 200 && resp.StatusCode < 400 {
+			return TokenPair{}, c.unknownRotation(category, resp.StatusCode)
+		}
 		return TokenPair{}, newUpstreamError(c.log, ProviderVPS, stageVPSToken, category, resp.StatusCode)
 	}
 
 	body, err := readUpstreamBody(resp.Body)
 	if err != nil {
 		if errors.Is(err, errUpstreamBodyTooLarge) {
-			return TokenPair{}, newUpstreamError(c.log, ProviderVPS, stageVPSToken, UpstreamFailed, resp.StatusCode)
+			return TokenPair{}, c.unknownRotation(UpstreamFailed, resp.StatusCode)
 		}
-		return TokenPair{}, newUpstreamError(c.log, ProviderVPS, stageVPSToken, UpstreamUnavailable, resp.StatusCode)
+		return TokenPair{}, c.unknownRotation(UpstreamUnavailable, resp.StatusCode)
 	}
 
 	root, ok := decodeJSONObject(body)
 	if !ok {
-		return TokenPair{}, newUpstreamError(c.log, ProviderVPS, stageVPSToken, UpstreamFailed, resp.StatusCode)
+		return TokenPair{}, c.unknownRotation(UpstreamFailed, resp.StatusCode)
 	}
 	codes, present, ok := vpsErrorCodesFromObject(root)
 	if !ok {
-		return TokenPair{}, newUpstreamError(c.log, ProviderVPS, stageVPSToken, UpstreamFailed, resp.StatusCode)
+		return TokenPair{}, c.unknownRotation(UpstreamFailed, resp.StatusCode)
 	}
 	if present {
 		if category, auth := vpsAuthErrorCategory(codes, false); auth {
@@ -88,13 +92,19 @@ func (c *VPSClient) RefreshToken(ctx context.Context, refreshToken string) (Toke
 
 	token, ok := jsonStringField(root, "token")
 	if !ok || strings.TrimSpace(token) == "" {
-		return TokenPair{}, newUpstreamError(c.log, ProviderVPS, stageVPSToken, UpstreamFailed, resp.StatusCode)
+		return TokenPair{}, c.unknownRotation(UpstreamFailed, resp.StatusCode)
 	}
 	refresh, ok := jsonStringField(root, "refresh")
 	if !ok || strings.TrimSpace(refresh) == "" {
-		return TokenPair{}, newUpstreamError(c.log, ProviderVPS, stageVPSToken, UpstreamFailed, resp.StatusCode)
+		return TokenPair{}, c.unknownRotation(UpstreamFailed, resp.StatusCode)
 	}
 	return TokenPair{Token: token, Refresh: refresh}, nil
+}
+
+func (c *VPSClient) unknownRotation(category UpstreamErrorCategory, status int) *UpstreamError {
+	failure := newUpstreamError(c.log, ProviderVPS, stageVPSToken, category, status)
+	failure.rotationUncertain = true
+	return failure
 }
 
 // FetchRemaining 使用 Access Token 查询固定资源地址并按 GB 返回余量。

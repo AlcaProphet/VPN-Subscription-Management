@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -20,6 +21,10 @@ import (
 
 // newFullMigrationServer 为生命周期 smoke 使用真实全量迁移，避免最小测试 schema 缺表。
 func newFullMigrationServer(t *testing.T) *Server {
+	return newFullMigrationServerInMode(t, "dev")
+}
+
+func newFullMigrationServerInMode(t *testing.T, mode string) *Server {
 	t.Helper()
 	dataDir := t.TempDir()
 	st, err := store.Open(dataDir, "test.db")
@@ -37,11 +42,19 @@ func newFullMigrationServer(t *testing.T) *Server {
 	}
 	users := user.NewService(st, cfg, lg)
 	streamSvc := log.NewStreamService(log.NewRingBuffer(), lg)
-	srv, err := New(st, cfg, users, log.NewRuntime("error", "console"), "dev", mustPolicy(t, "off"), "0", dataDir, streamSvc)
+	srv, err := New(st, cfg, users, log.NewRuntime("error", "console"), mode, mustPolicy(t, "off"), "0", dataDir, streamSvc)
 	if err != nil {
 		t.Fatalf("装配 server 失败: %v", err)
 	}
-	t.Cleanup(srv.mailDispatcher.Stop)
+	t.Cleanup(func() {
+		srv.stopXrayCollect()
+		srv.mailDispatcher.Stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := srv.mailResultLog.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+	})
 	return srv
 }
 

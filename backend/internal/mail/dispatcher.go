@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+
+	"vpn-sub/internal/admission"
 )
 
 // DispatchStatus 派发结果状态。
@@ -84,6 +86,7 @@ type Dispatcher struct {
 	svc  dispatcherTransport
 	logs *ActivityLog
 	log  *slog.Logger
+	gate *admission.Gate
 	// queue 为运行代次共用；PauseAndDrain 会清空后才能 Resume。
 	queue chan *Job
 
@@ -103,18 +106,18 @@ const (
 )
 
 // NewDispatcher 创建并启动派发器；依赖缺失返回错误，禁止部分装配。
-func NewDispatcher(svc *Service, logs *ActivityLog, lg *slog.Logger) (*Dispatcher, error) {
+func NewDispatcher(svc *Service, logs *ActivityLog, lg *slog.Logger, gate *admission.Gate) (*Dispatcher, error) {
 	if svc == nil {
 		return nil, errors.New("邮件派发器缺少 SMTP 服务")
 	}
 	if logs == nil {
 		return nil, errors.New("邮件派发器缺少活动日志")
 	}
-	return newDispatcherWithTransport(svc, logs, lg), nil
+	return newDispatcherWithTransport(svc, logs, lg, gate), nil
 }
 
 // newDispatcherWithTransport 供包内测试注入可控传输器；生产入口使用 NewDispatcher。
-func newDispatcherWithTransport(svc dispatcherTransport, logs *ActivityLog, lg *slog.Logger) *Dispatcher {
+func newDispatcherWithTransport(svc dispatcherTransport, logs *ActivityLog, lg *slog.Logger, gates ...*admission.Gate) *Dispatcher {
 	if lg == nil {
 		lg = slog.Default()
 	}
@@ -123,6 +126,9 @@ func newDispatcherWithTransport(svc dispatcherTransport, logs *ActivityLog, lg *
 		logs:  logs,
 		log:   lg,
 		queue: make(chan *Job, dispatcherQueueSize),
+	}
+	if len(gates) != 0 {
+		d.gate = gates[0]
 	}
 	if err := d.Resume(); err != nil {
 		// 新建实例的 Resume 不应失败；仅防御性记录。
@@ -312,12 +318,14 @@ func (d *Dispatcher) worker(gen *generation) {
 			d.drainCanceled()
 			return
 		case j := <-d.queue:
-			if gen.ctx.Err() != nil {
+			ctx, release, err := d.gate.Background(gen.ctx)
+			if err != nil {
 				d.logs.MarkQueuedFailed(j.logID, FailureCanceled)
 				d.drainCanceled()
 				return
 			}
-			d.process(gen.ctx, j)
+			d.process(ctx, j)
+			release()
 		}
 	}
 }

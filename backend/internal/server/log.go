@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"vpn-sub/internal/admission"
 	"vpn-sub/internal/auth"
 	"vpn-sub/internal/log"
 	"vpn-sub/internal/mail"
@@ -69,6 +70,8 @@ func (h *LogHandler) clearAccess(c *gin.Context) {
 // 流内每 15 秒通过 UserSource 实时查库，用户缺失/非 active/非 admin 时关闭连接并清理订阅。
 func (h *LogHandler) stream(c *gin.Context) {
 	clearWriteDeadline(c)
+	defer endTransferOnDrain(c, false)()
+	draining := admission.DrainSignal(c.Request.Context())
 	ch, history, ok := h.streamSvc.Subscribe()
 	if !ok {
 		Fail(c, http.StatusTooManyRequests, "连接数已达上限，请关闭其他日志页后重试")
@@ -111,6 +114,8 @@ func (h *LogHandler) stream(c *gin.Context) {
 				return
 			}
 		case <-c.Request.Context().Done(): // 客户端断开
+			return
+		case <-draining:
 			return
 		}
 	}

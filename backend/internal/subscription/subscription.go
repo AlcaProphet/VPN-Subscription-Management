@@ -249,6 +249,11 @@ func (s *Service) Update(ctx context.Context, id int64, name string) error {
 
 // Delete 级联删除：全部版本文件 + 指向它的下载 Token（含老库残留显式 Token）+ 订阅行
 func (s *Service) Delete(ctx context.Context, id int64) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	var files []string
 	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		var exists int

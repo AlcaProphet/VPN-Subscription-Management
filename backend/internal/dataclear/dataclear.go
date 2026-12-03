@@ -83,6 +83,11 @@ func (s *Service) ClearTablesTx(ctx context.Context, tx *sql.Tx) error {
 // ClearAll 一键清空所有数据——先执行前置邮件生命周期暂停，再清库（事务）、删数据文件、内存态复位；
 // 旧会话凭据因签名密钥轮换验签失败自然失效；系统回到未配置状态，无需重启。
 func (s *Service) ClearAll(ctx context.Context, confirmWord string) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if confirmWord != ConfirmWordReset {
 		return errors.New("确认词不正确")
 	}

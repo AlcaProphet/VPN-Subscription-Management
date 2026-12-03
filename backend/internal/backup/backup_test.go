@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"vpn-sub/internal/config"
@@ -30,13 +29,7 @@ func newTestBackup(t *testing.T) (*store.Store, *Service, string) {
 		t.Fatalf("打开测试库失败: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	fsys := fstest.MapFS{
-		"0001_init.sql": &fstest.MapFile{Data: []byte(`CREATE TABLE IF NOT EXISTS schema_migrations (
-			version INTEGER PRIMARY KEY, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
-			CREATE TABLE IF NOT EXISTS system_config (
-			key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);`)},
-	}
-	if err := st.Migrate(context.Background(), fsys); err != nil {
+	if err := st.Migrate(context.Background(), migrations.FS); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	// 造数据文件：版本文件（含当前指针符号链接）+ public 资源
@@ -54,14 +47,20 @@ func newTestBackup(t *testing.T) (*store.Store, *Service, string) {
 	if err := os.MkdirAll(pubDir, 0o755); err != nil {
 		t.Fatalf("创建 public 目录失败: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(pubDir, "icon.png"), []byte("png"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(pubDir, "icon.png"), []byte("\x89PNG\r\n\x1a\nicon"), 0o644); err != nil {
 		t.Fatalf("写 public 文件失败: %v", err)
 	}
 	// 造库数据（快照应包含）
-	if _, err := st.DB().Exec(`INSERT INTO system_config (key, value) VALUES ('site_name','快照验证')`); err != nil {
+	if _, err := st.DB().Exec(`
+		INSERT INTO system_config (key, value) VALUES ('site_name','快照验证'), ('site_icon_url','/public/site/icon.png?v=1')
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+		INSERT INTO platforms (id, slug, name) VALUES (1, 'synthetic-platform', '快照平台');
+		INSERT INTO subscriptions (id, slug, name, platform_id, current_version) VALUES (1, 'synthetic-sub', '快照订阅', 1, 1);
+		INSERT INTO versions (owner_type, owner_id, version_no, file_path) VALUES ('subscription', 1, 1, 'subscription/1/v1');
+	`); err != nil {
 		t.Fatalf("写配置失败: %v", err)
 	}
-	svc := NewService(st, dataDir, log.New("error", "console"))
+	svc := NewService(st, dataDir, "prod", log.New("error", "console"))
 	return st, svc, dataDir
 }
 
@@ -192,9 +191,9 @@ func keysOf(m map[string]string) []string {
 
 // TestSnapshotTo 一致性快照：VACUUM INTO 生成首部合法的 SQLite 文件
 func TestSnapshotTo(t *testing.T) {
-	_, svc, _ := newTestBackup(t)
+	st, _, _ := newTestBackup(t)
 	dest := filepath.Join(t.TempDir(), "snap.db")
-	if err := svc.snapshotTo(dest); err != nil {
+	if _, err := st.VacuumSnapshot(context.Background(), dest, func(uint64) error { return nil }); err != nil {
 		t.Fatalf("快照失败: %v", err)
 	}
 	f, err := os.Open(dest)
@@ -213,21 +212,16 @@ func TestSnapshotTo(t *testing.T) {
 
 // TestBackupEmptyDirs 全新部署（无 contents/public 目录）备份不报错
 func TestBackupEmptyDirs(t *testing.T) {
-	st, err := store.Open(t.TempDir(), "test.db")
+	dir := t.TempDir()
+	st, err := store.Open(dir, "test.db")
 	if err != nil {
 		t.Fatalf("打开测试库失败: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	fsys := fstest.MapFS{
-		"0001_init.sql": &fstest.MapFile{Data: []byte(`CREATE TABLE IF NOT EXISTS schema_migrations (
-			version INTEGER PRIMARY KEY, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
-			CREATE TABLE IF NOT EXISTS system_config (
-			key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);`)},
-	}
-	if err := st.Migrate(context.Background(), fsys); err != nil {
+	if err := st.Migrate(context.Background(), migrations.FS); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
-	svc := NewService(st, t.TempDir(), log.New("error", "console"))
+	svc := NewService(st, dir, "prod", log.New("error", "console"))
 	var buf bytes.Buffer
 	if err := svc.CreateBackup(context.Background(), &buf); err != nil {
 		t.Fatalf("空目录备份失败: %v", err)
@@ -325,7 +319,7 @@ func TestCreateBackupPreservesProviderTrafficBinding(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := NewService(st, dataDir, lg).CreateBackup(ctx, &buf); err != nil {
+	if err := NewService(st, dataDir, "prod", lg).CreateBackup(ctx, &buf); err != nil {
 		t.Fatalf("创建备份失败: %v", err)
 	}
 	snapshot := snapshotFromBackup(t, buf.Bytes())

@@ -15,16 +15,19 @@ import (
 	"sync"
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（零 CGO）
+
+	"vpn-sub/internal/admission"
 )
 
 // migrationsFS 由 backend/migrations 目录 go:embed 嵌入（var FS embed.FS），
 // 由 main 注入，保证单二进制分发不依赖磁盘 SQL 文件。
 type Store struct {
 	db         *sql.DB
-	dbPath     string     // 数据库主文件路径（Open 时记录，备份快照降级路径使用）
+	dbPath     string     // 数据库主文件路径
 	mu         sync.Mutex // 迁移串行化
 	maxVersion int        // 迁移框架执行后回填：当前代码支持的最高版本
 	logger     *slog.Logger
+	admission  *admission.Gate
 }
 
 type openOptions struct {
@@ -66,13 +69,16 @@ func Open(dataDir, dbFile string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("初始化 PRAGMA 失败: %w", err)
 	}
-	return &Store{db: db, dbPath: filepath.Join(dataDir, dbFile), logger: options.logger}, nil
+	return &Store{db: db, dbPath: filepath.Join(dataDir, dbFile), logger: options.logger, admission: admission.New()}, nil
 }
 
 func (s *Store) DB() *sql.DB { return s.db }
 
-// DBPath 返回数据库主文件路径（备份快照降级路径使用）
+// DBPath 返回数据库主文件路径。
 func (s *Store) DBPath() string { return s.dbPath }
+
+// Admission 提供当前业务数据库及其关联文件共用的准入状态。
+func (s *Store) Admission() *admission.Gate { return s.admission }
 
 // Close 关闭数据库连接
 func (s *Store) Close() error { return s.db.Close() }

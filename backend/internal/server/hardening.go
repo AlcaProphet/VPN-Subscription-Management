@@ -34,6 +34,10 @@ const (
 // 版本/安装包上传保留较大余量。
 func bodyLimitMiddleware(cfg *config.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if embeddedPage(c) {
+			c.Next()
+			return
+		}
 		// 在请求体、鉴权与应急门禁之前设置，覆盖提前返回的响应。
 		if path := c.Request.URL.Path; path == providerTrafficHomePath || path == providerTrafficAdminPath ||
 			strings.HasPrefix(path, providerTrafficAdminPath+"/") {
@@ -69,9 +73,10 @@ func clearWriteDeadline(c *gin.Context) {
 	}
 }
 
-// clearReadDeadline 供大文件上传端点清除 ReadTimeout。
-func clearReadDeadline(c *gin.Context) {
-	if err := http.NewResponseController(c.Writer).SetReadDeadline(time.Time{}); err != nil {
-		// 当前 ResponseWriter 不支持 deadline 时保持原设置，不阻断大文件读取。
+// boundUpload 给大文件读取保留独立期限，维护排空时提前结束慢速上传。
+func boundUpload(c *gin.Context) func() {
+	if err := http.NewResponseController(c.Writer).SetReadDeadline(time.Now().Add(3 * time.Hour)); err != nil {
+		// 当前 ResponseWriter 不支持 deadline 时保持原设置。
 	}
+	return endTransferOnDrain(c, true)
 }

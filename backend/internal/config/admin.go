@@ -969,6 +969,11 @@ func (s *AdminService) SaveSiteInfo(ctx context.Context, name string, icon io.Re
 	if err := ValidateSiteIconType(iconPath, data); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
+	ctx, release, err := s.store.Admission().Files(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := s.cfg.Set(ctx, KeySiteName, name); err != nil {
 		return err
 	}
@@ -989,6 +994,11 @@ func (s *AdminService) SaveSiteInfo(ctx context.Context, name string, icon io.Re
 
 // DeleteSiteIcon 删除恢复默认（清 site_icon_url，前端回退默认 ICON）
 func (s *AdminService) DeleteSiteIcon(ctx context.Context) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	matches, err := filepath.Glob(filepath.Join(s.dataDir, siteIconDir, "icon.*"))
 	if err != nil {
 		return fmt.Errorf("扫描 ICON 文件失败: %w", err)

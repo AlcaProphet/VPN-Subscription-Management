@@ -134,6 +134,11 @@ type CreateOptions struct {
 // 事务提交成功后再 best-effort 删被驱逐版本文件；DB 记录一致性优先，文件删除失败只 warn。
 // 返回 (新版本, 是否激活)。
 func (s *Service) CreateVersion(ctx context.Context, ot OwnerType, ownerID int64, src ContentProvider, opts CreateOptions) (*Version, bool, error) {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return nil, false, gateErr
+	}
+	defer release()
 	if src == nil {
 		return nil, false, errors.New("版本内容来源缺失")
 	}
@@ -310,6 +315,11 @@ func (s *Service) removeVersionFilesBestEffort(rels []string) {
 // SwitchVersion 原子切换——切 symlink（临时指针 + rename）→ 事务内更新 DB「当前」+ 刷新该版本时间戳
 // （切回旧版本也刷新，首页反映「分发内容最近变动」，Design1 §4.1）
 func (s *Service) SwitchVersion(ctx context.Context, ot OwnerType, ownerID, versionNo int64) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	return s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		var exists int
 		if err := tx.QueryRowContext(ctx,
@@ -405,6 +415,11 @@ func ownerCurrent(ctx context.Context, tx *sql.Tx, ot OwnerType, ownerID int64) 
 // DeleteVersion 不可删最后一个；不可删当前激活版本（须先切换）。
 // 事务内只删除 DB 记录并读取 file_path；提交成功后 best-effort 删除文件，失败只 warn。
 func (s *Service) DeleteVersion(ctx context.Context, ot OwnerType, ownerID, versionNo int64) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	var rel string
 	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		var count int

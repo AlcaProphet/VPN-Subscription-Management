@@ -46,6 +46,11 @@ type Share struct {
 
 // Create 名称 + 首版本上传 → 自动生成标识（share- 前缀）与分享 Token（同一事务语义）
 func (s *Service) Create(ctx context.Context, name string, src version.ContentProvider) (*Share, error) {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer release()
 	if name == "" {
 		return nil, fmt.Errorf("%w: 名称必填", ErrBadRequest)
 	}
@@ -155,6 +160,11 @@ func (s *Service) RevokeToken(ctx context.Context, id int64) error {
 
 // Delete 级联删版本文件 + Token
 func (s *Service) Delete(ctx context.Context, id int64) error {
+	ctx, release, gateErr := s.store.Admission().Files(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		var exists int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_subscriptions WHERE id = ?`, id).Scan(&exists); err != nil {

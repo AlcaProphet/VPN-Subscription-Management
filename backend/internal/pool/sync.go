@@ -109,8 +109,12 @@ func failureReason(err error) string {
 
 // SubmitSync 提交同步任务。
 func (s *Service) SubmitSync(ctx context.Context, poolID int64) (int64, error) {
+	ctx, release, err := s.store.Admission().Fork(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var taskID int64
-	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+	err = s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
 		if err := s.checkPoolTx(ctx, tx, poolID); err != nil {
 			return err
 		}
@@ -136,14 +140,16 @@ func (s *Service) SubmitSync(ctx context.Context, poolID int64) (int64, error) {
 		return err
 	})
 	if err != nil {
+		release()
 		return 0, err
 	}
-	ctx, cancel := context.WithCancelCause(context.Background())
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	timer := time.AfterFunc(SyncTaskTimeout, func() { cancel(errSyncTimeout) })
 	s.mu.Lock()
 	s.cancels[taskID] = cancel
 	s.mu.Unlock()
 	go func() {
+		defer release()
 		defer func() {
 			timer.Stop()
 			s.mu.Lock()

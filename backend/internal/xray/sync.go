@@ -241,9 +241,14 @@ func (s *SyncService) CollectTargetsTx(ctx context.Context, tx *sql.Tx, userID i
 
 // StartInit 注册并启动全量初始化任务。
 func (s *SyncService) StartInit(ctx context.Context) (string, error) {
+	bg, release, err := s.store.Admission().Fork(ctx)
+	if err != nil {
+		return "", err
+	}
+	bg = context.WithoutCancel(bg)
 	taskID := s.registry.Register(tasks.KindXrayInit)
-	bg := context.WithoutCancel(ctx)
 	go func() {
+		defer release()
 		ids, err := s.activeUserIDs(bg)
 		if err != nil {
 			s.registry.Fail(taskID, err.Error())
