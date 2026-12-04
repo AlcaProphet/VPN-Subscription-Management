@@ -38,6 +38,9 @@ func RegisterUserAdminRoutes(engine *gin.Engine, h *UserAdminHandler, sessionMW,
 // mapProtectErr 统一保护错误映射：SelfOperation/PendingNotAllowed/参数类 → 400；LastAdmin → 403；
 // 邮箱冲突 → 409；用户不存在 → 404；命中返回 true（已响应），未命中返回 false
 func mapProtectErr(c *gin.Context, err error) bool {
+	if failTakeover(c, err) {
+		return true
+	}
 	switch {
 	case errors.Is(err, user.ErrSelfOperation), errors.Is(err, user.ErrPendingNotAllowed),
 		errors.Is(err, user.ErrNoEmail), errors.Is(err, user.ErrBadRequest):

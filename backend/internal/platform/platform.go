@@ -667,6 +667,9 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 			return err
 		}
 		installers = parseInstallerFiles(raw)
+		if err := version.GuardSubscriptionTakeover(ctx, tx, 0, id, 0); err != nil {
+			return err
+		}
 		// 1) 收集该平台全部订阅/自定义订阅 ID
 		subIDs, err = s.collectIDs(ctx, tx, `SELECT id FROM subscriptions WHERE platform_id = ?`, id)
 		if err != nil {

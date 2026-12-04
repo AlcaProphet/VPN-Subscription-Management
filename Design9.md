@@ -1,6 +1,6 @@
 # Design9.md — 整站备份、定时备份与 Setup 恢复
 
-> 2026-12-04，v1.10。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～8 已通过本地验收，包含候选准备、部署者恢复授权及 OIDC-only 管理员验证。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
+> 2026-12-04，v1.11。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～9 已通过本地验收，包含候选认证、接管状态、后台作业和联动写入准入。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
 
 ## 一、入口与用户流程
 
@@ -78,6 +78,7 @@ Step 5 以 SQLite 保存的对象类型、名称、归属及 DDL 为结构合同
 - 候选授权使用独立的回调 Cookie 和 10 分钟 state。签名令牌的 issuer 以归档内生效的提供方配置为边界，并按发现文档的原始值校验。同一浏览器回调经短期 Cookie 和 state 核验后只能领取一次。验证成功在私有恢复记录内保存 5 分钟证明，绑定当前操作、候选代次和认证／地址修订。浏览器经不带授权参数的跳转回到 Setup，用原操作授权读取结果。提交受理与证明核销写入同一恢复记录。[候选 OIDC 协议](backend/internal/oidc/restore.go) · [恢复回调及证明](backend/internal/restore/candidate_oidc.go) · [Build44 Step 8 验收](Build44.md#610-step-8-执行记录2026-12-04)
 - 持久化的「等待接管」状态须在恢复后的第一次启动就生效，重启后继续保持。它覆盖素材池自动与手动同步、云服务商自动与手动采集及 V.PS 续期、现有 Xray 采集和同步，以及站内定时备份。对必须联动远端的写操作，在本地事务、任务入队和外部请求之前检查接管状态并返回暂缓，界面告知接管后重试。覆盖 Xray 联动的禁用、删除、换组、审批和显式操作。已保存的快照、首页读数和订阅／规则／分享下载仍可读取。提交后保留原账号登录和既有业务邮件触发行为，源站进程遗留邮件任务不重放。Xray 的产品范围沿用 [AGENTS.md](AGENTS.md)。[禁用提交后回调](backend/internal/user/admin.go#L489) · [Xray 联动装配](backend/internal/server/server.go#L302)
 - 管理员确认后解除「等待接管」，按原采集开关、周期和现有任务逻辑恢复运行。该操作可安全重试。备份只反映快照时点，随后在旧站产生的写入不随文件同步。若 V.PS 在备份后已轮换 Refresh Token，旧备份中的凭据可能已失效，目标保留最近成功读数并按现有账号重绑流程处理。其他远程资源的连通性由目标部署核验。[流量采集与备份边界](Design8.md#五采集存储与升级)
+- 接管查询与确认使用恢复后的正式管理员会话。接管事务先持久写入 `active`，再唤醒当前进程的调度。重启按 SQLite 中的标记判定，联动冲突返回 `409` 和 `pending_takeover` 状态。现有素材池、云流量和 Xray 设置及私有备份目录可用性随管理端查询返回。定时备份计划接入后复用同一准入。[Step 9 验收](Build44.md#611-step-9-执行记录2026-12-04)
 
 ## 六、影响范围与验收
 
@@ -212,3 +213,4 @@ npm test -- tests/settings-view.spec.ts tests/import-limit.spec.ts tests/import-
 | v1.8 | 2026-12-03 | 记录 Build44 Step 4 冻结的首版归档清单、tar 路径扩展和候选落盘权限。 |
 | v1.9 | 2026-12-03 | 同步 Build44 Step 5 的 SQLite 参考结构、领域预检和静态认证状态。 |
 | v1.10 | 2026-12-04 | 同步候选 OIDC 的浏览器绑定、issuer 边界和服务端一次性提交证明。 |
+| v1.11 | 2026-12-04 | 同步后台任务接管事务、管理接口与联动冲突响应。 |

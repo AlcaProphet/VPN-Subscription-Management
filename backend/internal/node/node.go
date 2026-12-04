@@ -622,6 +622,11 @@ func (s *Service) SetEnabled(ctx context.Context, id int64, enabled bool) (*Node
 		return nil, err
 	}
 	err = s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		if existing.Source == "xray" && existing.Enabled != enabled {
+			if err := guardNodeTakeover(ctx, tx, id, enabled, existing.IsPublic); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE nodes SET enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, boolInt(enabled), id); err != nil {
 			return fmt.Errorf("更新节点启用状态失败: %w", err)
@@ -655,6 +660,11 @@ func (s *Service) SetPublic(ctx context.Context, id int64, isPublic bool) (*Node
 		return nil, fmt.Errorf("%w: 仅可分配且未缺失的 Xray 节点可设为公共", ErrBadRequest)
 	}
 	err = s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		if existing.IsPublic != isPublic {
+			if err := guardNodeTakeover(ctx, tx, id, existing.Enabled, isPublic); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE nodes SET is_public = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, boolInt(isPublic), id); err != nil {
 			return fmt.Errorf("更新公共标记失败: %w", err)
@@ -738,6 +748,11 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 				targets = append(targets, t)
 			}
 			if err := rows.Close(); err != nil {
+				return err
+			}
+		}
+		if len(targets) > 0 {
+			if err := store.CheckTakeover(ctx, tx); err != nil {
 				return err
 			}
 		}

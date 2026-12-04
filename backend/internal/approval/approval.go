@@ -152,6 +152,9 @@ func (s *Service) Approve(ctx context.Context, id int64) error {
 			}
 			return err
 		}
+		if err := xray.GuardUserTakeover(ctx, tx, id, nil); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE users SET status = 'active', oidc_claims = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, id); err != nil {
 			return err
@@ -192,6 +195,9 @@ func (s *Service) Reject(ctx context.Context, id int64) error {
 			}
 			return err
 		}
+		if err := xray.GuardUserTakeover(ctx, tx, id, nil); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil { // 账号删除、邮箱释放
 			return err
 		}
@@ -214,12 +220,15 @@ func (s *Service) Reject(ctx context.Context, id int64) error {
 // BatchApprove 批量通过（逐个走 Approve 语义；单个失败不阻断其余，回执成功/失败计数）
 func (s *Service) BatchApprove(ctx context.Context, ids []int64) (succeeded, failed int, err error) {
 	for _, id := range ids {
-		if err := s.Approve(ctx, id); err != nil {
+		if itemErr := s.Approve(ctx, id); itemErr != nil {
 			failed++
-			s.log.Warn("批量审批单项失败", "user_id", id, "err", err)
+			if errors.Is(itemErr, store.ErrTakeoverPending) {
+				err = store.ErrTakeoverPending
+			}
+			s.log.Warn("批量审批单项失败", "user_id", id, "err", itemErr)
 		} else {
 			succeeded++
 		}
 	}
-	return succeeded, failed, nil
+	return succeeded, failed, err
 }

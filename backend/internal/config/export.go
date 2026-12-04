@@ -344,6 +344,9 @@ func (s *ExportService) ImportV2(ctx context.Context, data []byte, password, con
 	if s.registry == nil {
 		return "", errors.New("任务注册表未注入")
 	}
+	if err := s.checkImportTakeover(ctx, s.store.DB(), payload); err != nil {
+		return "", err
+	}
 	ctx, release, err := s.store.Admission().Fork(ctx)
 	if err != nil {
 		return "", err
@@ -404,6 +407,9 @@ func (s *ExportService) importV2(ctx context.Context, payload *ExportPayload, co
 	}
 	var oldTargets []ImportCleanupTarget
 	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		if err := s.checkImportTakeover(ctx, tx, payload); err != nil {
+			return err
+		}
 		if err := s.checkImportProtection(ctx, tx, payload); err != nil {
 			return err
 		}
@@ -554,6 +560,29 @@ func (s *ExportService) importV2(ctx context.Context, payload *ExportPayload, co
 	}
 	s.log.Warn("配置导入已执行", "setup_mode", setupMode, "format_version", payload.FormatVersion, "hints", hints)
 	return hints, nil
+}
+
+// checkImportTakeover 检查旧配置导入的远端清理和自动检测。
+func (s *ExportService) checkImportTakeover(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, payload *ExportPayload) error {
+	pending, err := store.TakeoverPending(ctx, q)
+	if err != nil || !pending {
+		return err
+	}
+	for _, inst := range payload.Instances {
+		if inst.Enabled {
+			return store.ErrTakeoverPending
+		}
+	}
+	var linked bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM xray_users) OR EXISTS(SELECT 1 FROM xray_ext_users)`).Scan(&linked); err != nil {
+		return err
+	}
+	if linked {
+		return store.ErrTakeoverPending
+	}
+	return nil
 }
 
 // checkImportProtection 导入保护：signing_key 将变化且存在业务密文时拒绝。

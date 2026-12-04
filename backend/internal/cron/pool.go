@@ -47,7 +47,7 @@ func runPoolAutoSync(ctx context.Context, deps poolAutoSyncDeps, now time.Time, 
 			state.fired[id] = true
 			state.mu.Unlock()
 			if err := deps.submit(ctx, id); err != nil {
-				if errors.Is(err, pool.ErrSyncRunning) {
+				if errors.Is(err, pool.ErrSyncRunning) || errors.Is(err, store.ErrTakeoverPending) {
 					continue // 手动/定时同步不并发，下一周期再试
 				}
 				lg.Error("定时同步提交失败", "pool_id", id, "err", err)
@@ -128,6 +128,12 @@ func StartPoolAutoSync(st *store.Store, poolSvc *pool.Service, lg *slog.Logger) 
 	}
 
 	run := func() {
+		if err := store.CheckTakeover(context.Background(), st.DB()); err != nil {
+			if !errors.Is(err, store.ErrTakeoverPending) {
+				lg.Error("检查素材池接管状态失败", "err", err)
+			}
+			return
+		}
 		ctx, release, err := st.Admission().Business(context.Background())
 		if err != nil {
 			return
@@ -137,13 +143,17 @@ func StartPoolAutoSync(st *store.Store, poolSvc *pool.Service, lg *slog.Logger) 
 	}
 
 	go func() {
+		defer ticker.Stop()
+		changed := st.TakeoverDone()
 		run() // 启动即检查一次当前分钟（进程启动于整点前后也不遗漏，未到点无匹配）
 		for {
 			select {
 			case <-ticker.C:
 				run()
+			case <-changed:
+				changed = nil
+				run()
 			case <-done:
-				ticker.Stop()
 				return
 			}
 		}

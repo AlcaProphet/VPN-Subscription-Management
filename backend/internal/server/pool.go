@@ -321,6 +321,9 @@ func (h *PoolHandler) submitSync(c *gin.Context) {
 		return
 	}
 	taskID, err := h.poolSvc.SubmitSync(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, pool.ErrSyncRunning) {
 		Fail(c, http.StatusConflict, err.Error())
 		return

@@ -22,12 +22,14 @@ import (
 // migrationsFS 由 backend/migrations 目录 go:embed 嵌入（var FS embed.FS），
 // 由 main 注入，保证单二进制分发不依赖磁盘 SQL 文件。
 type Store struct {
-	db         *sql.DB
-	dbPath     string     // 数据库主文件路径
-	mu         sync.Mutex // 迁移串行化
-	maxVersion int        // 迁移框架执行后回填：当前代码支持的最高版本
-	logger     *slog.Logger
-	admission  *admission.Gate
+	db           *sql.DB
+	dbPath       string     // 数据库主文件路径
+	mu           sync.Mutex // 迁移串行化
+	maxVersion   int        // 迁移框架执行后回填：当前代码支持的最高版本
+	logger       *slog.Logger
+	admission    *admission.Gate
+	takeoverDone chan struct{}
+	takeoverOnce sync.Once
 }
 
 type openOptions struct {
@@ -69,7 +71,8 @@ func Open(dataDir, dbFile string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("初始化 PRAGMA 失败: %w", err)
 	}
-	return &Store{db: db, dbPath: filepath.Join(dataDir, dbFile), logger: options.logger, admission: admission.New()}, nil
+	return &Store{db: db, dbPath: filepath.Join(dataDir, dbFile), logger: options.logger,
+		admission: admission.New(), takeoverDone: make(chan struct{})}, nil
 }
 
 func (s *Store) DB() *sql.DB { return s.db }

@@ -264,6 +264,9 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 			return ErrNotFound
 		}
 		// 1) 收集全部版本文件路径 → 删版本记录（文件提交后删）
+		if err := version.GuardSubscriptionTakeover(ctx, tx, id, 0, 0); err != nil {
+			return err
+		}
 		collected, err := s.versions.CollectVersionFiles(ctx, tx, version.OwnerSubscription, id)
 		if err != nil {
 			return err

@@ -151,6 +151,9 @@ func (h *XrayHandler) delete(c *gin.Context) {
 		return
 	}
 	taskID, err := h.instanceSvc.DeleteAsync(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, xray.ErrInstanceNotFound) {
 		Fail(c, http.StatusNotFound, "Xray 实例不存在")
 		return
@@ -171,6 +174,9 @@ func (h *XrayHandler) test(c *gin.Context) {
 		return
 	}
 	err := h.instanceSvc.TestConnection(c.Request.Context(), req.APIAddr)
+	if failTakeover(c, err) {
+		return
+	}
 	if err != nil {
 		Fail(c, http.StatusBadRequest, "连接失败: "+err.Error())
 		return
@@ -184,6 +190,9 @@ func (h *XrayHandler) detect(c *gin.Context) {
 		return
 	}
 	res, err := h.instanceSvc.DetectNodes(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, xray.ErrInstanceNotFound) {
 		Fail(c, http.StatusNotFound, "Xray 实例不存在")
 		return
@@ -201,6 +210,9 @@ func (h *XrayHandler) detect(c *gin.Context) {
 
 func (h *XrayHandler) init(c *gin.Context) {
 	taskID, err := h.syncSvc.StartInit(c.Request.Context())
+	if failTakeover(c, err) {
+		return
+	}
 	if err != nil {
 		Fail(c, http.StatusInternalServerError, err.Error())
 		return
@@ -227,6 +239,9 @@ func (h *XrayHandler) userRetry(c *gin.Context) {
 		return
 	}
 	result, err := h.syncSvc.RetryUser(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if err != nil {
 		Fail(c, http.StatusInternalServerError, err.Error())
 		return
@@ -257,6 +272,9 @@ func (h *XrayHandler) resetQuota(c *gin.Context) {
 		return
 	}
 	if err := h.syncSvc.ResetQuota(c.Request.Context(), id); err != nil {
+		if failTakeover(c, err) {
+			return
+		}
 		Fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -305,6 +323,9 @@ func (h *XrayHandler) createExt(c *gin.Context) {
 		return
 	}
 	acc, creds, err := h.extSvc.CreateExt(c.Request.Context(), req.Name, req.CredentialMode, req.UUID, req.ProxySecret, req.Quota, req.PushTargets)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, xray.ErrExtConflict) {
 		Fail(c, http.StatusConflict, err.Error())
 		return
@@ -341,6 +362,9 @@ func (h *XrayHandler) updateExt(c *gin.Context) {
 		return
 	}
 	acc, err := h.extSvc.UpdateExt(c.Request.Context(), id, req.Name, req.UUID, req.ProxySecret, req.Quota, req.PushTargets)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, xray.ErrExtNotFound) {
 		Fail(c, http.StatusNotFound, err.Error())
 		return
@@ -366,6 +390,9 @@ func (h *XrayHandler) deleteExt(c *gin.Context) {
 		return
 	}
 	err := h.extSvc.DeleteExt(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, xray.ErrExtNotFound) {
 		Fail(c, http.StatusNotFound, err.Error())
 		return
@@ -401,6 +428,9 @@ func (h *XrayHandler) extRetry(c *gin.Context) {
 		return
 	}
 	result, err := h.extSvc.RetryExt(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, xray.ErrExtNotFound) {
 		Fail(c, http.StatusNotFound, err.Error())
 		return
@@ -418,6 +448,9 @@ func (h *XrayHandler) extResetQuota(c *gin.Context) {
 		return
 	}
 	err := h.extSvc.ResetExtQuota(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, xray.ErrExtNotFound) {
 		Fail(c, http.StatusNotFound, err.Error())
 		return
@@ -437,6 +470,9 @@ func (h *XrayHandler) reconcile(c *gin.Context) {
 		return
 	}
 	res, err := h.syncSvc.Reconcile(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, xray.ErrInstanceNotFound) {
 		Fail(c, http.StatusNotFound, err.Error())
 		return
@@ -454,6 +490,9 @@ func (h *XrayHandler) reconcilePush(c *gin.Context) {
 		return
 	}
 	taskID, err := h.syncSvc.RepairPushAsync(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if err != nil {
 		Fail(c, http.StatusInternalServerError, err.Error())
 		return
@@ -474,6 +513,9 @@ func (h *XrayHandler) reconcileClean(c *gin.Context) {
 		return
 	}
 	taskID, err := h.syncSvc.CleanOrphansAsync(c.Request.Context(), id, req.Emails)
+	if failTakeover(c, err) {
+		return
+	}
 	if err != nil {
 		Fail(c, http.StatusInternalServerError, err.Error())
 		return
@@ -494,6 +536,9 @@ func (h *XrayHandler) reconcileCredentials(c *gin.Context) {
 		return
 	}
 	taskID, err := h.syncSvc.RepairCredentialsAsync(c.Request.Context(), id, req.Items)
+	if failTakeover(c, err) {
+		return
+	}
 	if err != nil {
 		Fail(c, http.StatusInternalServerError, err.Error())
 		return
@@ -513,6 +558,9 @@ func (h *XrayHandler) reconcilePushOne(c *gin.Context) {
 	}
 	req.InstanceID = id
 	if err := h.syncSvc.PushOne(c.Request.Context(), req); err != nil {
+		if failTakeover(c, err) {
+			return
+		}
 		Fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -531,6 +579,9 @@ func (h *XrayHandler) reconcileCredentialsOne(c *gin.Context) {
 	}
 	req.InstanceID = id
 	if err := h.syncSvc.CredentialsOne(c.Request.Context(), req); err != nil {
+		if failTakeover(c, err) {
+			return
+		}
 		Fail(c, http.StatusBadRequest, err.Error())
 		return
 	}

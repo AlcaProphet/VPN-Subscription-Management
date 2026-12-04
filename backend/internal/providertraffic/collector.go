@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vpn-sub/internal/config"
+	"vpn-sub/internal/store"
 )
 
 // ResultStatus 是最近一次采集尝试的兼容状态；waiting 由读取时生成。
@@ -351,6 +352,9 @@ func (c *Collector) RefreshHost(ctx context.Context, provider Provider, id, revi
 }
 
 func (c *Collector) manualRefresh(ctx context.Context, key hostKey, revision string) (Result, error) {
+	if err := store.CheckTakeover(ctx, c.svc.store.DB()); err != nil {
+		return Result{}, err
+	}
 	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {
 		return Result{}, err
@@ -494,6 +498,7 @@ func (c *Collector) setDeadline(settings Settings) {
 
 func (c *Collector) loop(ctx context.Context) {
 	defer c.wg.Done()
+	changed := c.svc.store.TakeoverDone()
 	for {
 		c.settingsMu.Lock()
 		deadline := c.deadline
@@ -509,6 +514,12 @@ func (c *Collector) loop(ctx context.Context) {
 			return
 		case <-c.wake:
 			stopTimer()
+		case <-changed:
+			stopTimer()
+			changed = nil
+			c.settingsMu.Lock()
+			c.scheduleCycle(ctx, triggerStartup)
+			c.settingsMu.Unlock()
 		case <-next:
 			stopTimer()
 			c.runCycle(ctx)
@@ -548,6 +559,12 @@ func (c *Collector) scheduleCycle(ctx context.Context, source triggerSource) {
 }
 
 func (c *Collector) trigger(key hostKey, source triggerSource) {
+	if err := store.CheckTakeover(context.Background(), c.svc.store.DB()); err != nil {
+		if !errors.Is(err, store.ErrTakeoverPending) {
+			c.log.Warn("检查流量采集接管状态失败", "err", err)
+		}
+		return
+	}
 	if err := c.startHostChain(nil, key, source, nil); err != nil {
 		c.log.Debug("服务器剩余流量触发跳过", "provider", key.provider, "trigger", string(source), "reason", err.Error())
 	}
@@ -745,6 +762,9 @@ func (c *Collector) publishHost(ctx, requestCtx context.Context, key hostKey, re
 
 func (c *Collector) checkOutbound(ctx, requestCtx context.Context, key hostKey, revision collectionRevision,
 	manual *manualCollection, generation uint64) error {
+	if err := store.CheckTakeover(ctx, c.svc.store.DB()); err != nil {
+		return err
+	}
 	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {
 		return discardOnIneligible(err)

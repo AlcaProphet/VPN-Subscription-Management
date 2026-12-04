@@ -11,6 +11,7 @@ import (
 
 	"vpn-sub/internal/slug"
 	"vpn-sub/internal/store"
+	"vpn-sub/internal/xray"
 )
 
 // 业务错误（接入层映射 HTTP 状态码）
@@ -170,6 +171,11 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM groups WHERE is_default = 1 LIMIT 1`).Scan(&defaultID); err != nil {
 			return fmt.Errorf("预置默认组缺失: %w", err)
 		}
+		for _, uid := range affected {
+			if err := xray.GuardUserTakeover(ctx, tx, uid, &defaultID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET group_id = ? WHERE group_id = ?`, defaultID, id); err != nil {
 			return fmt.Errorf("迁入默认组失败: %w", err)
 		}
@@ -304,6 +310,18 @@ func (s *Service) SetNodes(ctx context.Context, id int64, nodeIDs []int64) error
 			return err
 		}
 		// 先删后插
+		if len(affected) > 0 {
+			if len(nodeIDs) > 0 {
+				if err := store.CheckTakeover(ctx, tx); err != nil {
+					return err
+				}
+			}
+			for _, uid := range affected {
+				if err := xray.GuardUserTakeover(ctx, tx, uid, nil); err != nil {
+					return err
+				}
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM group_nodes WHERE group_id = ?`, id); err != nil {
 			return fmt.Errorf("清空组节点分配失败: %w", err)
 		}
@@ -498,6 +516,11 @@ func (s *Service) RecomputeCandidateSet(ctx context.Context) ([]int64, error) {
 			}
 			if err := urows.Close(); err != nil {
 				return err
+			}
+			for _, uid := range uids {
+				if err := xray.GuardUserTakeover(ctx, tx, uid, nil); err != nil {
+					return err
+				}
 			}
 			removedGroups = append(removedGroups, removed{groupID: gid, userIDs: uids})
 		}

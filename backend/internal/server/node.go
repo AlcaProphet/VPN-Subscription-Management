@@ -234,6 +234,9 @@ func (h *NodeHandler) delete(c *gin.Context) {
 		return
 	}
 	err := h.nodeSvc.Delete(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, node.ErrNotFound) {
 		Fail(c, http.StatusNotFound, "节点不存在")
 		return
@@ -272,6 +275,9 @@ func (h *NodeHandler) toggle(c *gin.Context) {
 		n, err = h.nodeSvc.SetEnabled(c.Request.Context(), id, *req.Enabled)
 	} else {
 		n, err = h.nodeSvc.SetPublic(c.Request.Context(), id, *req.IsPublic)
+	}
+	if failTakeover(c, err) {
+		return
 	}
 	if errors.Is(err, node.ErrNotFound) {
 		Fail(c, http.StatusNotFound, "节点不存在")

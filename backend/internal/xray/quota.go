@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"vpn-sub/internal/config"
+	"vpn-sub/internal/store"
 )
 
 // TrafficSummary 首页/个人中心统一的月流量与配额业务结构体；基础模式恒为不限流量。
@@ -63,6 +64,9 @@ func (s *SyncService) EffectiveQuota(ctx context.Context, userID int64) (*float6
 
 // CheckQuota 检查用户当月流量是否超限；超限则 RemoveUser 并置 quota_exceeded=1。
 func (s *SyncService) CheckQuota(ctx context.Context, userID int64) error {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return err
+	}
 	quota, err := s.EffectiveQuota(ctx, userID)
 	if err != nil {
 		return err
@@ -92,21 +96,36 @@ func (s *SyncService) CheckQuota(ctx context.Context, userID int64) error {
 
 // ResetQuota 清当月流量并重新推送；仅 active 用户可重置。
 func (s *SyncService) ResetQuota(ctx context.Context, userID int64) error {
-	var status string
-	if err := s.store.DB().QueryRowContext(ctx, `SELECT status FROM users WHERE id = ?`, userID).Scan(&status); err != nil {
+	var pending bool
+	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		var status string
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM users WHERE id = ?`, userID).Scan(&status); err != nil {
+			return err
+		}
+		if status != "active" {
+			return errors.New("仅激活用户可重置配额")
+		}
+		var err error
+		pending, err = store.TakeoverPending(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if pending {
+			if err := GuardUserTakeover(ctx, tx, userID, nil); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM traffic_records WHERE user_id = ? AND ym = ?`, userID, currentYM()); err != nil {
+			return fmt.Errorf("清空当月流量失败: %w", err)
+		}
+		_, err = tx.ExecContext(ctx,
+			`UPDATE users SET quota_exceeded = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, userID)
+		return err
+	})
+	if err != nil || pending {
 		return err
 	}
-	if status != "active" {
-		return errors.New("仅激活用户可重置配额")
-	}
-	if _, err := s.store.DB().ExecContext(ctx,
-		`DELETE FROM traffic_records WHERE user_id = ? AND ym = ?`, userID, currentYM()); err != nil {
-		return fmt.Errorf("清空当月流量失败: %w", err)
-	}
-	if _, err := s.store.DB().ExecContext(ctx,
-		`UPDATE users SET quota_exceeded = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, userID); err != nil {
-		return err
-	}
-	_, _, err := s.PushUser(ctx, userID)
+	_, _, err = s.PushUser(ctx, userID)
 	return err
 }

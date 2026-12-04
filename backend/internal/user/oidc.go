@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"vpn-sub/internal/auth"
+	"vpn-sub/internal/xray"
 )
 
 // TxGuard 由 OIDC 服务提供，在 user 包自身事务内执行启用/流程指纹校验；
@@ -157,6 +158,11 @@ func (s *Service) CreateFromOidcGuarded(ctx context.Context, username, email, su
 		gid, err := defaultGroupIDTx(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if status == "active" {
+			if err := xray.GuardNewActiveUserTakeover(ctx, tx, gid); err != nil {
+				return err
+			}
 		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO users (username, email, oidc_subject, role, user_source, status, oidc_claims, group_id) VALUES (?,?,?,?,?,?,?,?)`,

@@ -186,6 +186,9 @@ func (h *PlatformHandler) delete(c *gin.Context) {
 		return
 	}
 	err := h.platformSvc.Delete(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, platform.ErrNotFound) {
 		Fail(c, http.StatusNotFound, "平台不存在")
 		return

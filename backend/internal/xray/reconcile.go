@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"vpn-sub/internal/config"
+	"vpn-sub/internal/store"
 	"vpn-sub/internal/tasks"
 )
 
@@ -37,6 +38,9 @@ type ReconcileResult struct {
 
 // Reconcile 计算指定实例的期望集与实际集并返回四分区。
 func (s *SyncService) Reconcile(ctx context.Context, instanceID int64) (*ReconcileResult, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return nil, err
+	}
 	// 校验实例存在
 	var exists int
 	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM xray_instances WHERE id = ?`, instanceID).Scan(&exists); err != nil {
@@ -188,6 +192,9 @@ func (s *SyncService) Reconcile(ctx context.Context, instanceID int64) (*Reconci
 // PushOne 单条补推（同步，120s 由接入层超时控制）。
 // 用户/独立账号超限时返回 ErrQuotaExceeded，异步补推将其计为 skipped。
 func (s *SyncService) PushOne(ctx context.Context, item ReconcileItem) error {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return err
+	}
 	if item.Source == "ext" {
 		if s.ext == nil || item.ExtAccountID == nil {
 			return errors.New("独立账号服务未注入")
@@ -213,6 +220,9 @@ func (s *SyncService) PushOne(ctx context.Context, item ReconcileItem) error {
 
 // CredentialsOne 单条凭据修复：先 Remove 再 Add。
 func (s *SyncService) CredentialsOne(ctx context.Context, item ReconcileItem) error {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return err
+	}
 	if item.Source == "ext" {
 		if s.ext == nil || item.ExtAccountID == nil {
 			return errors.New("独立账号服务未注入")
@@ -248,6 +258,9 @@ func (s *SyncService) CredentialsOne(ctx context.Context, item ReconcileItem) er
 	return s.pushUserTarget(ctx, *item.UserID, target)
 }
 func (s *SyncService) RepairPushAsync(ctx context.Context, instanceID int64) (string, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return "", err
+	}
 	bg, release, err := s.store.Admission().Fork(ctx)
 	if err != nil {
 		return "", err
@@ -279,6 +292,9 @@ func (s *SyncService) RepairPushAsync(ctx context.Context, instanceID int64) (st
 
 // CleanOrphansAsync 异步清理显式勾选的孤儿账号。
 func (s *SyncService) CleanOrphansAsync(ctx context.Context, instanceID int64, emails []string) (string, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return "", err
+	}
 	bg, release, err := s.store.Admission().Fork(ctx)
 	if err != nil {
 		return "", err
@@ -314,6 +330,9 @@ func (s *SyncService) CleanOrphansAsync(ctx context.Context, instanceID int64, e
 
 // RepairCredentialsAsync 异步修复勾选项凭据。
 func (s *SyncService) RepairCredentialsAsync(ctx context.Context, instanceID int64, items []ReconcileItem) (string, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return "", err
+	}
 	bg, release, err := s.store.Admission().Fork(ctx)
 	if err != nil {
 		return "", err

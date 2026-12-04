@@ -1,6 +1,6 @@
 # ExportRelated1.md — 整站备份、恢复与 R31-01 跟踪
 
-> **当前状态**　2026-12-02，Build44 Step 0～2 已验收，完成施工参数、云流量显式排序、受管文件清单、私有工作区和分卷容量检查。新版整站备份与 Setup 单独进行后续联调验收，R31-01 保持开放。[Design9.md](Design9.md) · [Build44.md](Build44.md#63-step-2-执行记录2026-12-02)
+> **当前状态**　2026-12-04，Build44 Step 0～9 已完成本地验收，包含归档、候选预检和认证、后台接管及联动写入准入。Setup 的实际持久切换与回滚从 Step 10 开始，R31-01 保持开放。[Design9.md](Design9.md) · [Build44.md](Build44.md#611-step-9-执行记录2026-12-04)
 > **关联记录**　[AGENTS.md](AGENTS.md)、[TODOLIST.md](TODOLIST.md)、[Design5.md](docs/reports/Design/Design5.md)、[Build43.md](Build43.md)、[Issue17.md](docs/reports/Issue/Issue17.md)。
 
 ---
@@ -46,3 +46,4 @@
 | v1.5 | 2026-12-01 | 登记基础模式兼容性核查、可选封装、在线与维护快照、定时计划和保留规则。 |
 | v1.6 | 2026-12-01 | 修订旧导入各校验分支的影响描述，登记独立复现和全量基线结果，补充用户确认的恢复、接管、排序、定时密码和夏令时策略，以及隔离恢复和旧版回退验收。 |
 | v1.7 | 2026-12-02 | 同步 Build44 Step 0～2 的工程状态及验收入口。 |
+| v1.8 | 2026-12-04 | 同步 Build44 Step 0～9 的本地状态及接管验收入口。 |

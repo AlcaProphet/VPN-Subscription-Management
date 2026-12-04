@@ -119,6 +119,9 @@ func (h *OidcHandler) callback(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/profile?oidc_bound=1") // 不签发会话
 	case "login":
 		res, err := h.oidcSvc.ResolveLoginForFlow(ctx, rec, id)
+		if failTakeover(c, err) {
+			return
+		}
 		if err != nil {
 			c.Redirect(http.StatusFound, "/login?oidc_error=resolve_failed")
 			return

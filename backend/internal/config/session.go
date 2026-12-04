@@ -8,13 +8,15 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+
+	"vpn-sub/internal/store"
 )
 
 const (
 	keySessionGeneration      = "restore_session_generation"
 	KeyRestoreAuthRevision    = "restore_auth_revision"
-	KeyRecoveryTakeover       = "restore_takeover"
-	RecoveryPendingTakeover   = "pending_takeover"
+	KeyRecoveryTakeover       = store.KeyRecoveryTakeover
+	RecoveryPendingTakeover   = store.RecoveryPendingTakeover
 	sessionGenerationBytes    = 32
 	restoredSessionKeyPurpose = "vpn-sub/session-signing/v1"
 )

@@ -141,6 +141,9 @@ func (h *SettingsOpsHandler) importCommon(c *gin.Context, setupMode bool) {
 		return
 	}
 	taskID, err := h.exportSvc.ImportV2(c.Request.Context(), data, password, confirmWord, disableConfirmWord, setupMode)
+	if failTakeover(c, err) {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, config.ErrModeRestricted) {
 			Fail(c, http.StatusForbidden, err.Error()) // 仅 Production 提供（R07-06 哨兵映射，Setup 导入同路径）

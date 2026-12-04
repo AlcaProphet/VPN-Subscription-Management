@@ -14,6 +14,7 @@ import (
 	"vpn-sub/internal/config"
 	"vpn-sub/internal/mail"
 	"vpn-sub/internal/store"
+	"vpn-sub/internal/xray"
 )
 
 var (
@@ -143,6 +144,11 @@ func (s *Service) Register(ctx context.Context, username, emailRaw, password str
 		gid, err := defaultGroupIDTx(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if status == "active" {
+			if err := xray.GuardNewActiveUserTakeover(ctx, tx, gid); err != nil {
+				return err
+			}
 		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO users (username, email, password_hash, role, user_source, status, group_id) VALUES (?,?,?,?,?,?,?)`,

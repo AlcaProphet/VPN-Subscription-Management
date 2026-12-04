@@ -285,6 +285,9 @@ func (s *AdminService) Create(ctx context.Context, username, emailRaw, password 
 		if err != nil {
 			return err
 		}
+		if err := xray.GuardNewActiveUserTakeover(ctx, tx, gid); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO users (username, email, password_hash, role, user_source, status, group_id) VALUES (?,?,?,?,?,?,?)`,
 			username, email, hash, "user", "local", "active", gid)
@@ -313,24 +316,32 @@ func (s *AdminService) Create(ctx context.Context, username, emailRaw, password 
 // --- 编辑：调整所属组（换组无需清 Token，实时解析跟随，Design1 §3.4.5）---
 
 func (s *AdminService) UpdateGroup(ctx context.Context, targetID, groupID int64) error {
-	var n int
-	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM groups WHERE id = ?`, groupID).Scan(&n); err != nil {
-		return fmt.Errorf("校验用户组失败: %w", err)
-	}
-	if n == 0 {
-		return fmt.Errorf("%w: 用户组不存在", ErrBadRequest)
-	}
-	res, err := s.store.DB().ExecContext(ctx,
-		`UPDATE users SET group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, groupID, targetID)
+	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups WHERE id = ?)`, groupID).Scan(&exists); err != nil {
+			return fmt.Errorf("校验用户组失败: %w", err)
+		}
+		if !exists {
+			return fmt.Errorf("%w: 用户组不存在", ErrBadRequest)
+		}
+		if err := xray.GuardUserTakeover(ctx, tx, targetID, &groupID); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE users SET group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, groupID, targetID)
+		if err != nil {
+			return fmt.Errorf("更新用户组失败: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("读取更新结果失败: %w", err)
+		}
+		if affected == 0 {
+			return ErrUserNotFound
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("更新用户组失败: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("读取更新结果失败: %w", err)
-	}
-	if affected == 0 {
-		return ErrUserNotFound
+		return err
 	}
 	if s.onUserGroupChanged != nil {
 		s.onUserGroupChanged(ctx, targetID)
@@ -511,6 +522,9 @@ func (s *AdminService) SetStatus(ctx context.Context, operatorID, targetID int64
 				}
 			}
 			// 同一事务：递增 credential_version（会话立即失效）+ 物理删除全部 Token（防竞态窗口）
+			if err := xray.GuardUserTakeover(ctx, tx, targetID, nil); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE users SET status = 'disabled', credential_version = credential_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, targetID); err != nil {
 				return err
@@ -521,6 +535,9 @@ func (s *AdminService) SetStatus(ctx context.Context, operatorID, targetID int64
 			return nil
 		}
 		// 启用：不恢复原 Token（用户下次访问首页重新生成）
+		if err := xray.GuardUserTakeover(ctx, tx, targetID, nil); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE users SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, targetID)
 		if err != nil {
@@ -616,6 +633,9 @@ func (s *AdminService) Delete(ctx context.Context, operatorID, targetID int64) e
 			}
 		}
 		// 级联：全部 Token + 自定义订阅（含版本文件）；待审批账号删除与审批中心「拒绝」同效果（邮箱释放）
+		if err := xray.GuardUserTakeover(ctx, tx, targetID, nil); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM download_tokens WHERE user_id = ?`, targetID); err != nil {
 			return err
 		}

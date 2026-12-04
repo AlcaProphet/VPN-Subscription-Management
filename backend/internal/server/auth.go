@@ -76,6 +76,9 @@ func (h *AuthHandler) register(c *gin.Context) {
 		return
 	}
 	u, err := h.userSvc.Register(ctx, req.Username, req.Email, req.Password)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, user.ErrEmailConflict) {
 		Fail(c, http.StatusConflict, "该邮箱已被注册")
 		return

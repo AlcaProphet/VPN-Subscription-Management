@@ -153,6 +153,11 @@ func (s *Service) CreateVersion(ctx context.Context, ot OwnerType, ownerID int64
 	activated := false
 	var evictedFiles []string
 	err = s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		if ot == OwnerSubscription && opts.Activate && opts.AfterCreate == nil {
+			if err := GuardSubscriptionTakeover(ctx, tx, ownerID, 0, 0); err != nil {
+				return err
+			}
+		}
 		// 版本号 = 已有最大编号 + 1（删除后不复用，Design1 §4.1）
 		var maxNo int64
 		if err := tx.QueryRowContext(ctx,
@@ -328,6 +333,11 @@ func (s *Service) SwitchVersion(ctx context.Context, ot OwnerType, ownerID, vers
 		}
 		if exists == 0 {
 			return ErrVersionNotFound
+		}
+		if ot == OwnerSubscription {
+			if err := GuardSubscriptionTakeover(ctx, tx, ownerID, 0, versionNo); err != nil {
+				return err
+			}
 		}
 		return s.setCurrentLocked(ctx, tx, ot, ownerID, versionNo)
 	})

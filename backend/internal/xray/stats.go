@@ -11,6 +11,9 @@ import (
 
 // CollectInstance 对单个实例执行逐用户流量采集。
 func (s *InstanceService) CollectInstance(ctx context.Context, inst Instance) error {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return err
+	}
 	client, err := s.ClientFor(ctx, inst.ID)
 	if err != nil {
 		s.recordCollectError(ctx, inst.ID, err)

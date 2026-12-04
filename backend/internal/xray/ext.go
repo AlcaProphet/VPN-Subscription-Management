@@ -124,6 +124,11 @@ func (s *ExtService) CreateExt(ctx context.Context, name, credentialMode, uuidVa
 		if err != nil {
 			return err
 		}
+		if len(valid) > 0 {
+			if err := store.CheckTakeover(ctx, tx); err != nil {
+				return err
+			}
+		}
 		signingKey, err := s.cfg.GetSigningKeyTx(ctx, tx)
 		if err != nil {
 			return err
@@ -226,6 +231,11 @@ func (s *ExtService) UpdateExt(ctx context.Context, id int64, name, uuidVal, pro
 		}
 		if err := rows.Close(); err != nil {
 			return err
+		}
+		if len(oldTargets) > 0 || len(valid) > 0 {
+			if err := store.CheckTakeover(ctx, tx); err != nil {
+				return err
+			}
 		}
 		signingKey, err := s.cfg.GetSigningKeyTx(ctx, tx)
 		if err != nil {
@@ -346,6 +356,11 @@ func (s *ExtService) DeleteExt(ctx context.Context, id int64) error {
 		if exists == 0 {
 			return ErrExtNotFound
 		}
+		if len(targets) > 0 {
+			if err := store.CheckTakeover(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM xray_ext_accounts WHERE id = ?`, id); err != nil {
 			return fmt.Errorf("删除独立账号失败: %w", err)
 		}
@@ -364,6 +379,9 @@ func (s *ExtService) DeleteExt(ctx context.Context, id int64) error {
 
 // RetryExt 重试 failed 推送记录。
 func (s *ExtService) RetryExt(ctx context.Context, id int64) (map[string]any, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return nil, err
+	}
 	var exists int
 	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM xray_ext_accounts WHERE id = ?`, id).Scan(&exists); err != nil {
 		return nil, err
@@ -519,19 +537,30 @@ func (s *ExtService) ListExt(ctx context.Context) ([]ExtAccount, error) {
 
 // ResetExtQuota 清当月流量并重新推送。
 func (s *ExtService) ResetExtQuota(ctx context.Context, id int64) error {
-	var exists int
-	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM xray_ext_accounts WHERE id = ?`, id).Scan(&exists); err != nil {
+	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		var exists, linked bool
+		if err := tx.QueryRowContext(ctx, `SELECT
+			EXISTS(SELECT 1 FROM xray_ext_accounts WHERE id = ?),
+			EXISTS(SELECT 1 FROM xray_ext_users WHERE ext_account_id = ?)`, id, id).Scan(&exists, &linked); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrExtNotFound
+		}
+		if linked {
+			if err := store.CheckTakeover(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM xray_ext_traffic WHERE ext_account_id = ? AND ym = ?`, id, currentYM()); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx,
+			`UPDATE xray_ext_accounts SET quota_exceeded = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, id)
 		return err
-	}
-	if exists == 0 {
-		return ErrExtNotFound
-	}
-	if _, err := s.store.DB().ExecContext(ctx,
-		`DELETE FROM xray_ext_traffic WHERE ext_account_id = ? AND ym = ?`, id, currentYM()); err != nil {
-		return err
-	}
-	if _, err := s.store.DB().ExecContext(ctx,
-		`UPDATE xray_ext_accounts SET quota_exceeded = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, id); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	targets, err := s.pushTargetsFor(ctx, id)
@@ -548,6 +577,9 @@ func (s *ExtService) ResetExtQuota(ctx context.Context, id int64) error {
 
 // CollectExtTraffic 对单个实例采集全部独立账号流量。
 func (s *ExtService) CollectExtTraffic(ctx context.Context, inst Instance) error {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return err
+	}
 	client, err := s.api(ctx, inst.ID)
 	if err != nil {
 		return err
@@ -612,6 +644,9 @@ func (s *ExtService) CollectExtTraffic(ctx context.Context, inst Instance) error
 
 // CheckExtQuota 检查单个独立账号是否超限；超限则移除全部已推账号。
 func (s *ExtService) CheckExtQuota(ctx context.Context, id int64) error {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return err
+	}
 	var quota sql.NullFloat64
 	var exceeded int
 	err := s.store.DB().QueryRowContext(ctx,

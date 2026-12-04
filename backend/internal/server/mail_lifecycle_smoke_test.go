@@ -47,7 +47,6 @@ func newFullMigrationServerInMode(t *testing.T, mode string) *Server {
 		t.Fatalf("装配 server 失败: %v", err)
 	}
 	t.Cleanup(func() {
-		srv.stopXrayCollect()
 		srv.mailDispatcher.Stop()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

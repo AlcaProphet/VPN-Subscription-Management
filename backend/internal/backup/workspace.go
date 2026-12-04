@@ -15,6 +15,35 @@ const (
 	archiveDirectory = ".backups"
 )
 
+type ArchiveDirectoryStatus struct {
+	Path      string `json:"path"`
+	Available bool   `json:"available"`
+}
+
+// ArchiveDirectory 检查实际进程身份、目录写入与卷最低预留。
+func (s *Service) ArchiveDirectory(override string) ArchiveDirectoryStatus {
+	status := ArchiveDirectoryStatus{Path: filepath.Join(s.dataDir, archiveDirectory)}
+	if override != "" {
+		status.Path = override
+	}
+	root, err := openArchiveDirectory(s.dataDir, override)
+	if err != nil {
+		return status
+	}
+	status.Path = root.Name()
+	work, err := newWorkspace(root)
+	if err == nil {
+		business, openErr := os.OpenRoot(s.dataDir)
+		err = openErr
+		if openErr == nil {
+			err = errors.Join(checkSpace(business, root, spaceNeed{}), business.Close())
+		}
+		err = errors.Join(err, work.remove())
+	}
+	status.Available = errors.Join(err, root.Close()) == nil
+	return status
+}
+
 func openWorkDirectory(dataDir string) (*os.Root, error) {
 	data, err := filepath.EvalSymlinks(dataDir)
 	if err != nil {

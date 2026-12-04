@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"vpn-sub/internal/store"
 )
 
 // CollectionTaskStatus 是服务生命周期内的手动任务状态。
@@ -36,6 +38,9 @@ type CollectionTask struct {
 func (c *Collector) SubmitHostRefresh(ctx context.Context, provider Provider, id, editRevision string) (CollectionTask, error) {
 	c.settingsMu.Lock()
 	defer c.settingsMu.Unlock()
+	if err := store.CheckTakeover(ctx, c.svc.store.DB()); err != nil {
+		return CollectionTask{}, err
+	}
 	key := hostKey{provider: provider, id: id}
 	binding, err := c.resolveBinding(ctx, key)
 	if err != nil {

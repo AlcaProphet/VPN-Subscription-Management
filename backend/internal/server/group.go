@@ -132,6 +132,9 @@ func (h *GroupHandler) delete(c *gin.Context) {
 		return
 	}
 	err := h.groupSvc.Delete(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, group.ErrDefaultGroup) {
 		Fail(c, http.StatusBadRequest, err.Error())
 		return
@@ -160,6 +163,9 @@ func (h *GroupHandler) setNodes(c *gin.Context) {
 		return
 	}
 	err := h.groupSvc.SetNodes(c.Request.Context(), id, req.NodeIDs)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, group.ErrNotFound) {
 		Fail(c, http.StatusNotFound, "用户组不存在")
 		return

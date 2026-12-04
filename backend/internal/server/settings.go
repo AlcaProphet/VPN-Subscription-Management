@@ -449,6 +449,9 @@ func (h *SettingsHandler) saveAdvanced(c *gin.Context) {
 // mapSettingsErr 面板配置错误映射：参数类 → 400（含死锁/验证码密钥缺失提示）；
 // signing_key 故障使用固定安全 503，不向响应泄露底层错误细节。
 func mapSettingsErr(c *gin.Context, err error) {
+	if failTakeover(c, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, config.ErrSigningKeyUnavailable):
 		FailSanitized(c, http.StatusServiceUnavailable, config.OidcSigningKeyFaultPublicMessage, err)

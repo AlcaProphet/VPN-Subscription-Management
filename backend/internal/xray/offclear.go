@@ -76,6 +76,19 @@ func (s *OffClearService) SubmitAdvancedMode(ctx context.Context, on bool, confi
 		if advanced != "true" {
 			return nil
 		}
+		pending, err := store.TakeoverPending(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if pending {
+			var linked bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM xray_users) OR EXISTS(SELECT 1 FROM xray_ext_users)`).Scan(&linked); err != nil {
+				return err
+			}
+			if linked {
+				return store.ErrTakeoverPending
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE system_config SET value = 'false', updated_at = CURRENT_TIMESTAMP WHERE key = ?`, config.KeyAdvancedMode); err != nil {
 			return err

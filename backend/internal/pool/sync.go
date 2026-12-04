@@ -115,6 +115,9 @@ func (s *Service) SubmitSync(ctx context.Context, poolID int64) (int64, error) {
 	}
 	var taskID int64
 	err = s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		if err := store.CheckTakeover(ctx, tx); err != nil {
+			return err
+		}
 		if err := s.checkPoolTx(ctx, tx, poolID); err != nil {
 			return err
 		}

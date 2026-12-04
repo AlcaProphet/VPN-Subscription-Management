@@ -3,6 +3,7 @@ package cron
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -15,6 +16,12 @@ import (
 // runXrayCollect 执行一轮采集与配额检查；返回是否真正执行（受间隔与高级模式开关约束）。
 // lastRun 由调用方持有并在执行成功后更新，便于测试与定时任务共用。
 func runXrayCollect(st *store.Store, instSvc *xray.InstanceService, syncSvc *xray.SyncService, extSvc *xray.ExtService, cfg *config.Service, lg *slog.Logger, lastRun *time.Time) bool {
+	if err := store.CheckTakeover(context.Background(), st.DB()); err != nil {
+		if !errors.Is(err, store.ErrTakeoverPending) {
+			lg.Error("检查 Xray 接管状态失败", "err", err)
+		}
+		return false
+	}
 	ctx, release, err := st.Admission().Business(context.Background())
 	if err != nil {
 		return false
@@ -80,12 +87,16 @@ func StartXrayCollect(st *store.Store, instSvc *xray.InstanceService, syncSvc *x
 	}
 
 	go func() {
+		defer ticker.Stop()
+		changed := st.TakeoverDone()
 		for {
 			select {
 			case <-ticker.C:
 				run()
+			case <-changed:
+				changed = nil
+				run()
 			case <-done:
-				ticker.Stop()
 				return
 			}
 		}

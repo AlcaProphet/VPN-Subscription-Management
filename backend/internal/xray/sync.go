@@ -65,13 +65,13 @@ func (s *SyncService) SetAPIFactory(fn func(ctx context.Context, instanceID int6
 
 // Targets 返回用户当前推送目标（组分配 ∪ 公共，经候选集与可用性过滤）。
 func (s *SyncService) Targets(ctx context.Context, userID int64) ([]Target, error) {
-	return s.targetsDB(ctx, s.store.DB(), userID)
+	return targetsDB(ctx, s.store.DB(), userID, nil)
 }
 
-func (s *SyncService) targetsDB(ctx context.Context, q interface {
+func targetsDB(ctx context.Context, q interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}, userID int64) ([]Target, error) {
-	candidates, err := s.candidateNames(ctx, q)
+}, userID int64, groupID any) ([]Target, error) {
+	candidates, err := candidateNamesFrom(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -83,10 +83,10 @@ func (s *SyncService) targetsDB(ctx context.Context, q interface {
 		        COALESCE(gn.sort_order, 999999)
 		 FROM nodes n
 		 JOIN xray_instances i ON i.id = n.instance_id
-		 LEFT JOIN group_nodes gn ON gn.node_id = n.id AND gn.group_id = (SELECT group_id FROM users WHERE id = ?)
+		 LEFT JOIN group_nodes gn ON gn.node_id = n.id AND gn.group_id = COALESCE(?, (SELECT group_id FROM users WHERE id = ?))
 		 WHERE n.source = 'xray' AND n.enabled = 1 AND n.allocatable = 1 AND n.missing = 0
 		   AND i.enabled = 1 AND (n.is_public = 1 OR gn.group_id IS NOT NULL)
-		 ORDER BY CASE WHEN n.is_public = 1 THEN 1 ELSE 0 END, gn.sort_order`, userID)
+		 ORDER BY CASE WHEN n.is_public = 1 THEN 1 ELSE 0 END, gn.sort_order`, groupID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("读取用户推送目标失败: %w", err)
 	}
@@ -120,6 +120,9 @@ func (s *SyncService) targetsDB(ctx context.Context, q interface {
 
 // PushUser 推送单个用户到全部目标。返回 synced/failed 计数。
 func (s *SyncService) PushUser(ctx context.Context, userID int64) (int, int, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return 0, 0, err
+	}
 	if !s.cfg.GetBool(ctx, config.KeyAdvancedMode, false) {
 		return 0, 0, nil
 	}
@@ -209,6 +212,9 @@ func (s *SyncService) PushUser(ctx context.Context, userID int64) (int, int, err
 
 // RemoveUserFromTargets 从指定目标移除用户。
 func (s *SyncService) RemoveUserFromTargets(ctx context.Context, userID int64, targets []Target) (int, int, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return 0, 0, err
+	}
 	if !s.cfg.GetBool(ctx, config.KeyAdvancedMode, false) {
 		return 0, 0, nil
 	}
@@ -236,11 +242,14 @@ func (s *SyncService) RemoveUserFromTargets(ctx context.Context, userID int64, t
 
 // CollectTargetsTx 在事务内收集用户目标（删除/禁用前使用）。
 func (s *SyncService) CollectTargetsTx(ctx context.Context, tx *sql.Tx, userID int64) ([]Target, error) {
-	return s.targetsDB(ctx, tx, userID)
+	return targetsDB(ctx, tx, userID, nil)
 }
 
 // StartInit 注册并启动全量初始化任务。
 func (s *SyncService) StartInit(ctx context.Context) (string, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return "", err
+	}
 	bg, release, err := s.store.Admission().Fork(ctx)
 	if err != nil {
 		return "", err
@@ -271,6 +280,9 @@ func (s *SyncService) StartInit(ctx context.Context) (string, error) {
 
 // ReconcileUser 将用户当前 xray_users 记录对齐到期望目标：移除陈旧、补推缺失。
 func (s *SyncService) ReconcileUser(ctx context.Context, userID int64) error {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return err
+	}
 	targets, err := s.Targets(ctx, userID)
 	if err != nil {
 		return err
@@ -388,6 +400,9 @@ func (s *SyncService) UserSyncStatus(ctx context.Context, userID int64) ([]map[s
 
 // RetryUser 重试该用户的 failed 记录：仍在期望集则重推，不在则移除。
 func (s *SyncService) RetryUser(ctx context.Context, userID int64) (map[string]any, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return nil, err
+	}
 	targets, err := s.Targets(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -448,12 +463,6 @@ func (s *SyncService) activeUserIDs(ctx context.Context) ([]int64, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
-}
-
-func (s *SyncService) candidateNames(ctx context.Context, q interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}) ([]string, error) {
-	return candidateNamesFrom(ctx, q)
 }
 
 func candidateNamesFrom(ctx context.Context, q interface {

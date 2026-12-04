@@ -509,6 +509,9 @@ func isProviderTrafficJSONNull(raw json.RawMessage) bool {
 
 // failProviderTraffic 将业务错误映射为冻结合同的站内状态码；未知错误按 500 通用正文。
 func failProviderTraffic(c *gin.Context, err error) {
+	if failTakeover(c, err) {
+		return
+	}
 	var maxErr *http.MaxBytesError
 	if errors.As(err, &maxErr) {
 		Fail(c, http.StatusRequestEntityTooLarge, "请求体过大")

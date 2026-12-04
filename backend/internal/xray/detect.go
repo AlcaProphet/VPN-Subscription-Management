@@ -20,6 +20,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/reality"
 
 	"vpn-sub/internal/node"
+	"vpn-sub/internal/store"
 )
 
 // NodeChangeKind 描述检测后的节点可见性变化。
@@ -63,6 +64,9 @@ type AddedNode struct {
 
 // DetectNodes 对实例执行 ListInbounds 并 upsert 入库。
 func (s *InstanceService) DetectNodes(ctx context.Context, instanceID int64) (*DetectResult, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return nil, err
+	}
 	inst, err := s.Get(ctx, instanceID)
 	if err != nil {
 		return nil, err

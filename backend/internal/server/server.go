@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -73,7 +74,7 @@ type Server struct {
 	store           *store.Store
 	mode            string
 	log             *slog.Logger
-	stopXrayCollect func()
+	startBackground func() func()
 	xrayInstances   *xray.InstanceService
 	oidcSvc         *oidc.Service              // R31-07：测试可直接用服务签发/校验流程记录
 	mailDispatcher  *mail.Dispatcher           // R32-02：Server 唯一持有的邮件异步派发器
@@ -89,6 +90,11 @@ type Server struct {
 // 日志由 Runtime 提供 Logger + 独立 LevelVar，config.AdminService 接收 Level 控制器。
 func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runtime, mode string, trust *proxytrust.Policy, port, dataDir string, streamSvc *log.StreamService) (*Server, error) {
 	lg := rt.Logger
+	providerTrafficSvc := providertraffic.NewService(st, cfg, lg)
+	takeover := restore.NewTakeover(st, cfg, providerTrafficSvc)
+	if _, err := takeover.State(context.Background()); err != nil {
+		return nil, err
+	}
 	engine := gin.New() // 不用 gin.Default，避免默认 logger/recovery 绕过脱敏与统一响应
 	if err := applyTrustProxy(engine, trust); err != nil {
 		return nil, err
@@ -112,9 +118,20 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 			fn(bg)
 		}()
 	}
+	detachXray := func(ctx context.Context, fn func(context.Context)) {
+		state, err := takeover.State(context.WithoutCancel(ctx))
+		if err != nil {
+			lg.Warn("检查 Xray 回调接管状态失败", "err", err)
+			return
+		}
+		if state == store.RecoveryActive {
+			detach(ctx, fn)
+		}
+	}
 	registerHealth(engine)
 	// 依赖装配：auth/setup/oidc/captcha/ratelimit 服务（构造注入）
 	authSvc := auth.NewService(cfg, users, lg)
+	registerTakeover(engine, takeover, backupSvc, authSvc.SessionMiddleware(), auth.AdminMiddleware())
 	setupSvc := setup.NewService(st, cfg, lg, trust)
 	oidcSvc := oidc.NewService(st, cfg, authSvc, users, mode, lg)
 	s.oidcSvc = oidcSvc
@@ -186,7 +203,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	syncSvc.SetExtService(extSvc)
 	// 组节点变化/删除后对受影响用户做精确 diff（Build6-2 补强）
 	groupSvc.SetOnNodesChanged(func(ctx context.Context, _ int64, userIDs []int64) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			for _, uid := range userIDs {
 				if err := syncSvc.ReconcileUser(ctx, uid); err != nil {
 					lg.Warn("组节点变化后同步失败", "user_id", uid, "err", err)
@@ -194,7 +211,16 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 			}
 		})
 	})
-	s.stopXrayCollect = cron.StartXrayCollect(st, xraySvc, syncSvc, extSvc, cfg, lg)
+	s.startBackground = func() func() {
+		stopPool := cron.StartPoolAutoSync(st, poolSvc, lg)
+		stopXray := cron.StartXrayCollect(st, xraySvc, syncSvc, extSvc, cfg, lg)
+		stopHistoryCleanup := cron.StartSyncHistoryCleanup(st, poolSvc, lg)
+		return func() {
+			stopPool()
+			stopXray()
+			stopHistoryCleanup()
+		}
+	}
 	RegisterXrayRoutes(engine, &XrayHandler{instanceSvc: xraySvc, syncSvc: syncSvc, extSvc: extSvc}, authSvc.SessionMiddleware(), auth.AdminMiddleware(), AdvancedMode(cfg))
 	// 候选集重算与同步 diff 接线：节点启停/公共变化、检测可见性变化
 	nodeSvc.SetOnXrayChanged(func(ctx context.Context, n node.Node, oldEnabled, oldPublic bool) {
@@ -203,7 +229,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 				lg.Warn("节点变化后候选集重算失败", "err", err)
 			}
 			// Build6-2 精确 diff：只同步受该节点影响的 active 用户
-			if err := syncSvc.SyncUsersForNodes(ctx, []int64{n.ID}); err != nil {
+			if err := syncSvc.SyncUsersForNodes(ctx, []int64{n.ID}); err != nil && !errors.Is(err, store.ErrTakeoverPending) {
 				lg.Warn("节点变化后同步失败", "err", err)
 			}
 		})
@@ -229,7 +255,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	})
 	// 节点删除后的 Xray 清理钩子（Step1 先落地，Step3 可升级为期望集口径）
 	nodeSvc.SetOnXrayNodeDeleted(func(ctx context.Context, targets []node.XrayDeleteTarget) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			for _, t := range targets {
 				if t.APIAddr == "" || t.Tag == "" || t.Email == "" {
 					continue
@@ -263,7 +289,6 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	RegisterDownloadRoutes(engine, &DownloadHandler{dlSvc: dlSvc, limiter: limiter, sessionMW: authSvc.SessionMiddleware()})
 	RegisterHomeRoutes(engine, homeHandler, authSvc.SessionMiddleware())
 	// 云服务商流量：首页只读本地快照，正式版管理写入及任务统一交给本进程的采集器。
-	providerTrafficSvc := providertraffic.NewService(st, cfg, lg)
 	providerTrafficCollector := providertraffic.NewCollector(providerTrafficSvc, cfg, lg)
 	s.providerTraffic = providerTrafficCollector
 	RegisterProviderTrafficRoutes(engine, &ProviderTrafficHandler{
@@ -300,21 +325,21 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	RegisterUserAdminRoutes(engine, &UserAdminHandler{adminSvc: adminUserSvc}, authSvc.SessionMiddleware(), auth.AdminMiddleware(), AdvancedMode(cfg))
 	// 用户生命周期 Xray 同步接线（Build6 Step3）
 	users.SetOnUserActive(func(ctx context.Context, userID int64) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			if err := syncSvc.ReconcileUser(ctx, userID); err != nil {
 				lg.Warn("用户激活后 Xray 同步失败", "user_id", userID, "err", err)
 			}
 		})
 	})
 	adminUserSvc.SetOnUserActive(func(ctx context.Context, userID int64) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			if err := syncSvc.ReconcileUser(ctx, userID); err != nil {
 				lg.Warn("管理员激活用户后 Xray 同步失败", "user_id", userID, "err", err)
 			}
 		})
 	})
 	adminUserSvc.SetOnUserDisabled(func(ctx context.Context, userID int64) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			targets, err := syncSvc.Targets(ctx, userID)
 			if err != nil {
 				lg.Warn("读取禁用用户目标失败", "user_id", userID, "err", err)
@@ -326,7 +351,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		})
 	})
 	adminUserSvc.SetOnUserGroupChanged(func(ctx context.Context, userID int64) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			if err := syncSvc.ReconcileUser(ctx, userID); err != nil {
 				lg.Warn("换组后 Xray 同步失败", "user_id", userID, "err", err)
 			}
@@ -337,7 +362,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		return syncSvc.Targets(ctx, userID)
 	})
 	adminUserSvc.SetOnUserDeleted(func(ctx context.Context, userID int64, targets []xray.Target) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			if _, _, err := syncSvc.RemoveUserFromTargets(ctx, userID, targets); err != nil {
 				lg.Warn("删除用户后 Xray 清理失败", "user_id", userID, "err", err)
 			}
@@ -369,7 +394,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	RegisterApprovalRoutes(engine, &ApprovalHandler{approvalSvc: approvalSvc, dispatcher: mailDispatcher, users: users},
 		authSvc.SessionMiddleware(), auth.AdminMiddleware())
 	approvalSvc.SetOnApproved(func(ctx context.Context, userID int64) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			if err := syncSvc.ReconcileUser(ctx, userID); err != nil {
 				lg.Warn("审批通过后 Xray 同步失败", "user_id", userID, "err", err)
 			}
@@ -379,7 +404,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		return syncSvc.Targets(ctx, userID)
 	})
 	approvalSvc.SetOnUserDeleted(func(ctx context.Context, userID int64, targets []xray.Target) {
-		detach(ctx, func(ctx context.Context) {
+		detachXray(ctx, func(ctx context.Context) {
 			if _, _, err := syncSvc.RemoveUserFromTargets(ctx, userID, targets); err != nil {
 				lg.Warn("审批拒绝后 Xray 清理失败", "user_id", userID, "err", err)
 			}
@@ -680,6 +705,11 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		defer s.providerTraffic.Stop()
 	}
+	stopBackground := func() {}
+	if s.startBackground != nil {
+		stopBackground = sync.OnceFunc(s.startBackground())
+		defer stopBackground()
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		if err := s.httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -693,9 +723,7 @@ func (s *Server) Run(ctx context.Context) error {
 		if s.backups != nil {
 			s.backups.Stop()
 		}
-		if s.stopXrayCollect != nil {
-			s.stopXrayCollect()
-		}
+		stopBackground()
 		// 先停止采集并在途上游链，避免 HTTP Shutdown 等待采集请求超时。
 		if s.providerTraffic != nil {
 			s.providerTraffic.Stop()

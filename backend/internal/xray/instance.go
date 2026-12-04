@@ -57,6 +57,9 @@ func NewInstanceService(st *store.Store, lg *slog.Logger, reg *tasks.Registry) *
 
 // ClientFor 返回实例对应的缓存客户端；未缓存时创建。
 func (s *InstanceService) ClientFor(ctx context.Context, id int64) (*Client, error) {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.clients[id]; ok {
@@ -217,6 +220,19 @@ func (s *InstanceService) DeleteAsync(ctx context.Context, id int64) (string, er
 	if exists == 0 {
 		return "", ErrInstanceNotFound
 	}
+	if err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		pending, err := store.TakeoverPending(ctx, tx)
+		if err != nil || !pending {
+			return err
+		}
+		targets, err := instanceCleanupTargets(ctx, tx, id)
+		if len(targets) > 0 {
+			return store.ErrTakeoverPending
+		}
+		return err
+	}); err != nil {
+		return "", err
+	}
 	bg, release, err := s.store.Admission().Fork(ctx)
 	if err != nil {
 		return "", err
@@ -235,97 +251,113 @@ func (s *InstanceService) DeleteAsync(ctx context.Context, id int64) (string, er
 	return taskID, nil
 }
 
-func (s *InstanceService) deleteAndClean(ctx context.Context, id int64) error {
-	type target struct {
-		Email    string
-		Instance string
-		Tag      string
-		APIAddr  string
+type instanceCleanupTarget struct {
+	Email    string
+	Instance string
+	Tag      string
+	APIAddr  string
+}
+
+func instanceCleanupTargets(ctx context.Context, tx *sql.Tx, id int64) ([]instanceCleanupTarget, error) {
+	var targets []instanceCleanupTarget
+	// 收集面板用户推送记录
+	rows, err := tx.QueryContext(ctx,
+		`SELECT xu.email, xu.instance_id, xu.inbound_tag, i.api_addr
+		 FROM xray_users xu JOIN xray_instances i ON i.id = xu.instance_id
+		 WHERE xu.instance_id = ?`, id)
+	if err != nil {
+		return nil, err
 	}
-	var targets []target
-	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
-		// 收集面板用户推送记录
-		rows, err := tx.QueryContext(ctx,
-			`SELECT xu.email, xu.instance_id, xu.inbound_tag, i.api_addr
-			 FROM xray_users xu JOIN xray_instances i ON i.id = xu.instance_id
-			 WHERE xu.instance_id = ?`, id)
-		if err != nil {
-			return err
+	for rows.Next() {
+		var t instanceCleanupTarget
+		if err := rows.Scan(&t.Email, &t.Instance, &t.Tag, &t.APIAddr); err != nil {
+			_ = rows.Close()
+			return nil, err
 		}
-		for rows.Next() {
-			var t target
-			if err := rows.Scan(&t.Email, &t.Instance, &t.Tag, &t.APIAddr); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			targets = append(targets, t)
+		targets = append(targets, t)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	// 收集独立账号推送记录
+	rows, err = tx.QueryContext(ctx,
+		`SELECT a.email, xu.instance_id, xu.inbound_tag, i.api_addr
+		 FROM xray_ext_users xu
+		 JOIN xray_ext_accounts a ON a.id = xu.ext_account_id
+		 JOIN xray_instances i ON i.id = xu.instance_id
+		 WHERE xu.instance_id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var t instanceCleanupTarget
+		if err := rows.Scan(&t.Email, &t.Instance, &t.Tag, &t.APIAddr); err != nil {
+			_ = rows.Close()
+			return nil, err
 		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		// 收集独立账号推送记录
+		targets = append(targets, t)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	// Build6-2 补强：按“受影响 active 用户 × 当前期望目标集”收集面板用户清理目标，
+	// 不依赖 xray_users 是否已有记录；同时按候选集过滤。
+	candidates, err := candidateNamesFrom(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	candidateSet := map[string]bool{}
+	for _, c := range candidates {
+		candidateSet[c] = true
+	}
+	if len(candidateSet) > 0 {
 		rows, err = tx.QueryContext(ctx,
-			`SELECT a.email, xu.instance_id, xu.inbound_tag, i.api_addr
-			 FROM xray_ext_users xu
-			 JOIN xray_ext_accounts a ON a.id = xu.ext_account_id
-			 JOIN xray_instances i ON i.id = xu.instance_id
-			 WHERE xu.instance_id = ?`, id)
+			`SELECT 'user-' || u.id || '@vpn.local', i.id, n.tag, i.api_addr, n.name
+			 FROM users u
+			 JOIN group_nodes gn ON gn.group_id = u.group_id
+			 JOIN nodes n ON n.id = gn.node_id
+			 JOIN xray_instances i ON i.id = n.instance_id
+			 WHERE u.status = 'active' AND i.id = ? AND n.source = 'xray'
+			   AND n.enabled = 1 AND n.allocatable = 1 AND n.missing = 0 AND i.enabled = 1
+			 UNION
+			 SELECT 'user-' || u.id || '@vpn.local', i.id, n.tag, i.api_addr, n.name
+			 FROM users u
+			 JOIN nodes n ON n.is_public = 1
+			 JOIN xray_instances i ON i.id = n.instance_id
+			 WHERE u.status = 'active' AND i.id = ? AND n.source = 'xray'
+			   AND n.enabled = 1 AND n.allocatable = 1 AND n.missing = 0 AND i.enabled = 1`, id, id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for rows.Next() {
-			var t target
-			if err := rows.Scan(&t.Email, &t.Instance, &t.Tag, &t.APIAddr); err != nil {
+			var t instanceCleanupTarget
+			var name string
+			if err := rows.Scan(&t.Email, &t.Instance, &t.Tag, &t.APIAddr, &name); err != nil {
 				_ = rows.Close()
-				return err
+				return nil, err
+			}
+			if !candidateSet[name] {
+				continue
 			}
 			targets = append(targets, t)
 		}
 		if err := rows.Close(); err != nil {
-			return err
+			return nil, err
 		}
-		// Build6-2 补强：按“受影响 active 用户 × 当前期望目标集”收集面板用户清理目标，
-		// 不依赖 xray_users 是否已有记录；同时按候选集过滤。
-		candidates, err := candidateNamesFrom(ctx, tx)
+	}
+	return targets, nil
+}
+
+func (s *InstanceService) deleteAndClean(ctx context.Context, id int64) error {
+	var targets []instanceCleanupTarget
+	err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {
+		var err error
+		targets, err = instanceCleanupTargets(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		candidateSet := map[string]bool{}
-		for _, c := range candidates {
-			candidateSet[c] = true
-		}
-		if len(candidateSet) > 0 {
-			rows, err = tx.QueryContext(ctx,
-				`SELECT 'user-' || u.id || '@vpn.local', i.id, n.tag, i.api_addr, n.name
-				 FROM users u
-				 JOIN group_nodes gn ON gn.group_id = u.group_id
-				 JOIN nodes n ON n.id = gn.node_id
-				 JOIN xray_instances i ON i.id = n.instance_id
-				 WHERE u.status = 'active' AND i.id = ? AND n.source = 'xray'
-				   AND n.enabled = 1 AND n.allocatable = 1 AND n.missing = 0 AND i.enabled = 1
-				 UNION
-				 SELECT 'user-' || u.id || '@vpn.local', i.id, n.tag, i.api_addr, n.name
-				 FROM users u
-				 JOIN nodes n ON n.is_public = 1
-				 JOIN xray_instances i ON i.id = n.instance_id
-				 WHERE u.status = 'active' AND i.id = ? AND n.source = 'xray'
-				   AND n.enabled = 1 AND n.allocatable = 1 AND n.missing = 0 AND i.enabled = 1`, id, id)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var t target
-				var name string
-				if err := rows.Scan(&t.Email, &t.Instance, &t.Tag, &t.APIAddr, &name); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				if !candidateSet[name] {
-					continue
-				}
-				targets = append(targets, t)
-			}
-			if err := rows.Close(); err != nil {
+		if len(targets) > 0 {
+			if err := store.CheckTakeover(ctx, tx); err != nil {
 				return err
 			}
 		}
@@ -374,6 +406,9 @@ func (s *InstanceService) deleteAndClean(ctx context.Context, id int64) error {
 
 // TestConnection 拨号并 ListInbounds，返回是否可达；不落库。
 func (s *InstanceService) TestConnection(ctx context.Context, apiAddr string) error {
+	if err := store.CheckTakeover(ctx, s.store.DB()); err != nil {
+		return err
+	}
 	if err := ValidateAddr(apiAddr); err != nil {
 		return err
 	}

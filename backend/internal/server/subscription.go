@@ -142,6 +142,9 @@ func (h *SubscriptionHandler) delete(c *gin.Context) {
 		return
 	}
 	err := h.subSvc.Delete(c.Request.Context(), id)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, subscription.ErrNotFound) {
 		Fail(c, http.StatusNotFound, "订阅不存在")
 		return
@@ -268,6 +271,9 @@ func versionCreateWith(c *gin.Context, verSvc *version.Service, ot version.Owner
 		src = version.ReaderContent{R: file, Max: version.MaxContentSize, Name: fileHeader.Filename}
 	}
 	v, activated, err := verSvc.CreateVersion(ctx, ot, id, src, version.CreateOptions{Activate: activate})
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, version.ErrContentTooLarge) {
 		Fail(c, http.StatusBadRequest, "内容超过 50MB 限制")
 		return
@@ -304,6 +310,9 @@ func versionSwitch(c *gin.Context, verSvc *version.Service, ot version.OwnerType
 	}
 	ctx := c.Request.Context()
 	err := verSvc.SwitchVersion(ctx, ot, id, req.VersionNo)
+	if failTakeover(c, err) {
+		return
+	}
 	if errors.Is(err, version.ErrVersionNotFound) {
 		Fail(c, http.StatusNotFound, "版本不存在")
 		return
