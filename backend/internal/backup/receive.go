@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-const stagedCandidateName = "candidate"
+const StagedCandidateDirectory = "candidate"
 
 var ErrUploadTimeout = errors.New("上传进度不足或传输超时，请重新上传")
 
@@ -71,7 +71,7 @@ func (s *Service) ReceiveArchive(ctx context.Context, root *os.Root, source io.R
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, ErrCandidateStorage
 	}
-	if err := root.Mkdir(stagedCandidateName, 0o700); err != nil {
+	if err := root.Mkdir(StagedCandidateDirectory, 0o700); err != nil {
 		return nil, ErrCandidateStorage
 	}
 	candidate, err = OpenStagedCandidate(root)
@@ -88,7 +88,7 @@ func (s *Service) ReceiveArchive(ctx context.Context, root *os.Root, source io.R
 // OpenStagedCandidate 打开本次操作固定的内部候选目录。关闭句柄由调用方
 // 负责，保留或撤销其文件由持久操作状态决定。
 func OpenStagedCandidate(root *os.Root) (*Candidate, error) {
-	dir, err := OpenPrivateDirectory(filepath.Join(root.Name(), stagedCandidateName))
+	dir, err := OpenPrivateDirectory(filepath.Join(root.Name(), StagedCandidateDirectory))
 	if err != nil {
 		return nil, ErrCandidateStorage
 	}

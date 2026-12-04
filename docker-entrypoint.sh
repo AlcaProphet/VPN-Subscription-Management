@@ -47,6 +47,12 @@ if [ "$(id -u)" = 0 ]; then
     exec su-exec "$owner_uid:$owner_gid" "$0" "$@"
 fi
 
+# 日志存在时由服务先核对数据归属。即使文件或卷不可写，也保留恢复控制面。
+switch_log="$data_dir/.restore/control/switch.json"
+if [ -e "$switch_log" ] || [ -L "$switch_log" ]; then
+    exec "$@"
+fi
+
 # 显式指定非 root 用户时沿用该身份，以真实写入验证目录及挂载的可用性。
 [ -r "$data_dir" ] && [ -w "$data_dir" ] && [ -x "$data_dir" ] || fail '运行用户没有目录读写权限'
 probe=$(mktemp "$data_dir/.vpn-write-check.XXXXXX") || fail '无法写入目录，请检查挂载是否只读或空间不足'

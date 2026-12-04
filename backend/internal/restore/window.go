@@ -47,20 +47,30 @@ type Window struct {
 	codes   attemptLimit
 	uploads attemptLimit
 	oidc    *oidc.Protocol
+	ready   bool
 }
 
 func NewWindow(st *store.Store, archives *backup.Service, dataDir, mode string, logger *slog.Logger) *Window {
 	return &Window{store: st, backups: archives, dataDir: dataDir, mode: mode, log: logger,
-		oidc: oidc.NewProtocol(), now: func() time.Time { return time.Now().UTC() }}
+		oidc: oidc.NewProtocol(), now: func() time.Time { return time.Now().UTC() }, ready: st != nil}
+}
+
+// BindTarget 仅由进程生命周期在正式路由装配或卸载时使用。
+func (s *Window) BindTarget(st *store.Store, archives *backup.Service) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.store, s.backups, s.ready = st, archives, st != nil
 }
 
 // Status 只交给持有对应操作授权的浏览器。
 type Status struct {
-	ID          string                   `json:"operation_id"`
-	State       string                   `json:"state"`
-	UploadLimit uint64                   `json:"upload_limit_bytes"`
-	Addresses   *config.RestoreAddresses `json:"addresses,omitempty"`
-	Error       string                   `json:"error,omitempty"`
+	ID            string                   `json:"operation_id"`
+	State         string                   `json:"state"`
+	UploadLimit   uint64                   `json:"upload_limit_bytes"`
+	Addresses     *config.RestoreAddresses `json:"addresses,omitempty"`
+	Error         string                   `json:"error,omitempty"`
+	BusinessReady bool                     `json:"business_ready"`
+	revision      string
 }
 
 // Grant 的值只经独立 Cookie 交付。
@@ -119,7 +129,7 @@ func (r windowRecord) permits(grant, audience string, now time.Time, write bool)
 
 func (s *Window) readAndRefresh(root *os.Root, now time.Time) (windowRecord, error) {
 	r, err := readWindow(root)
-	if err != nil || r.ID == "" {
+	if err != nil || r.ID == "" || !s.ready {
 		return r, err
 	}
 	if r.Phase != switching && r.Closed.IsZero() && !now.Before(r.Until) {
@@ -232,11 +242,14 @@ func (s *Window) withRecord(fn func(*os.Root, windowRecord, time.Time) error) (r
 }
 
 func (s *Window) command(ctx context.Context, action string) (code string, retErr error) {
-	if s.mode != "prod" || s.store == nil {
+	if s.mode != "prod" {
 		return "", ErrWindowUnavailable
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.ready {
+		return "", ErrWindowUnavailable
+	}
 	err := s.withRecord(func(root *os.Root, r windowRecord, now time.Time) (retErr error) {
 		if r.Phase == switching {
 			return ErrWindowBusy
@@ -318,6 +331,9 @@ func (s *Window) Authorize(ctx context.Context, code, audience, ip string) (Gran
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.ready {
+		return Grant{}, ErrOperationState
+	}
 	if !s.codes.allow(ip, s.now(), time.Minute, 5) {
 		return Grant{}, ErrOperationRate
 	}
@@ -358,6 +374,9 @@ func (s *Window) writeOperation(grant, audience string, fn func(*os.Root, window
 	if s.mode != "prod" || len(grant) != 43 {
 		return ErrOperationAuth
 	}
+	if !s.ready {
+		return ErrOperationState
+	}
 	return s.withRecord(func(root *os.Root, r windowRecord, now time.Time) error {
 		if !r.permits(grant, audience, now, true) {
 			return ErrOperationAuth
@@ -377,6 +396,20 @@ func (s *Window) Cancel(grant, audience string) error {
 func (s *Window) CheckCommit(ctx context.Context, grant, audience string) error {
 	return s.acceptCommit(ctx, grant, audience, func(_ *os.Root, _ windowRecord) error {
 		return ErrSwitchUnavailable
+	})
+}
+
+// Commit 持久受理后交给进程生命周期，HTTP 请求断流不取消已受理的操作。
+func (s *Window) Commit(ctx context.Context, grant, audience string, wake func()) error {
+	return s.acceptCommit(ctx, grant, audience, func(root *os.Root, r windowRecord) error {
+		err := writeWindow(root, r)
+		// 记录改名成功但同步失败时也要停止服务，由启动恢复流程判定落盘结果。
+		s.ready = false
+		wake()
+		if err != nil {
+			return errors.Join(ErrWindowRecord, err)
+		}
+		return nil
 	})
 }
 
@@ -403,6 +436,7 @@ func (s *Window) acceptCommit(ctx context.Context, grant, audience string, accep
 			return ErrOperationState
 		}
 		r.Phase, r.OIDC, r.Proof = switching, nil, nil
+		r.SwitchRevision = status.revision
 		return accept(root, r)
 	})
 }

@@ -356,3 +356,19 @@ func (m ManagedFiles) RestoreCurrentLinks(ctx context.Context, root *os.Root) er
 	}
 	return nil
 }
+
+// VerifyInstalled 从实际业务路径读取声明及已经生成的当前版本指针。
+func (m ManagedFiles) VerifyInstalled(ctx context.Context, root *os.Root) error {
+	if _, err := m.inspect(ctx, root); err != nil {
+		return err
+	}
+	for _, file := range m.versions {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := file.VerifyCurrentLink(root); err != nil {
+			return err
+		}
+	}
+	return nil
+}

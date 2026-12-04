@@ -42,15 +42,16 @@ func (s *Window) Status(ctx context.Context, grant, audience string) (result Sta
 			}
 			r = previous
 		}
-		result = Status{ID: r.Operation, State: string(r.Phase), Error: r.Failure}
-		if r.Phase == prepared {
+		result = Status{ID: r.Operation, State: string(r.Phase), Error: r.Failure, BusinessReady: s.ready}
+		if r.Phase == prepared && s.ready {
 			var err error
 			result, err = s.preparedStatus(ctx, root, r)
 			if err != nil {
 				return err
 			}
+			result.BusinessReady = true
 		}
-		if r.open(now) && r.Phase != switching {
+		if s.ready && r.open(now) && r.Phase != switching {
 			limit, err := s.backups.UploadLimit(root)
 			if err != nil {
 				result.Error = safeTransferError(err)
@@ -245,9 +246,11 @@ func readAuthRevision(ctx context.Context, tx *sql.Tx, cfg *config.Service) (str
 func (s *Window) preparedStatus(ctx context.Context, root *os.Root, r windowRecord) (Status, error) {
 	result := Status{ID: r.Operation, State: string(CandidateNeedsOIDC), Error: r.Failure}
 	err := s.readPrepared(ctx, root, r, func(ctx context.Context, _ *store.Store, tx *sql.Tx, cfg *config.Service) error {
-		if _, err := readAuthRevision(ctx, tx, cfg); err != nil {
+		revision, err := readAuthRevision(ctx, tx, cfg)
+		if err != nil {
 			return err
 		}
+		result.revision = revision
 		addresses, err := cfg.GetRestoreAddressesTx(ctx, tx, r.Candidate.OIDC)
 		result.Addresses = &addresses
 		if errors.Is(err, config.ErrRestoreAddresses) || err == nil && !r.Candidate.Local && oidcAudience(addresses.LoginBaseURL) == "" {
@@ -277,19 +280,36 @@ func (s *Window) preparedStatus(ctx context.Context, root *os.Root, r windowReco
 }
 
 func syncCandidate(ctx context.Context, root *os.Root) error {
-	return fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+	return syncTree(ctx, root, func(_ string, action func() error) error { return action() })
+}
+
+func syncTree(ctx context.Context, root *os.Root, run switchStep) error {
+	var directories []string
+	if err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
-		f, err := root.Open(name)
-		if err != nil {
+		if entry.IsDir() {
+			directories = append(directories, name)
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return backup.ErrCandidateStorage
+		}
+		return run("candidate/file_sync/"+name, func() error { return syncPath(root, name) })
+	}); err != nil {
+		return err
+	}
+	for i := len(directories) - 1; i >= 0; i-- {
+		name := directories[i]
+		if err := run("candidate/directory_sync/"+name, func() error { return syncPath(root, name) }); err != nil {
 			return err
 		}
-		return errors.Join(f.Sync(), f.Close())
-	})
+	}
+	return nil
 }
 
 func safeTransferError(err error) string {

@@ -88,7 +88,7 @@ type Server struct {
 
 // New 构造注入装配：全部依赖经参数传入，禁止包级全局变量持有服务实例。
 // 日志由 Runtime 提供 Logger + 独立 LevelVar，config.AdminService 接收 Level 控制器。
-func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runtime, mode string, trust *proxytrust.Policy, port, dataDir string, streamSvc *log.StreamService) (*Server, error) {
+func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runtime, mode string, trust *proxytrust.Policy, port, dataDir string, streamSvc *log.StreamService, opts ...RecoveryOption) (*Server, error) {
 	lg := rt.Logger
 	providerTrafficSvc := providertraffic.NewService(st, cfg, lg)
 	takeover := restore.NewTakeover(st, cfg, providerTrafficSvc)
@@ -102,10 +102,13 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	backupSvc := backup.NewService(st, dataDir, mode, lg)
 	window := restore.NewWindow(st, backupSvc, dataDir, mode, lg)
 	restoreHandler := &setupRestoreHandler{window: window, trust: trust}
+	for _, opt := range opts {
+		opt(restoreHandler)
+	}
 	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), restoreNoStore(), backupGate(st.Admission()),
 		bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg), setupInitializationGate(window, restoreHandler))
 	s := &Server{engine: engine, cfg: cfg, store: st, mode: mode, log: lg,
-		httpSrv: newHTTPServer(":"+port, engine, cfg), restoreWindow: window, backups: backupSvc}
+		httpSrv: newHTTPServer(":"+port, engine, cfg), restoreWindow: restoreHandler.window, backups: backupSvc}
 	detach := func(ctx context.Context, fn func(context.Context)) {
 		// 已提交业务的回调在原请求取消后仍应收尾。
 		bg, release, err := st.Admission().Fork(context.WithoutCancel(ctx))
@@ -215,10 +218,16 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		stopPool := cron.StartPoolAutoSync(st, poolSvc, lg)
 		stopXray := cron.StartXrayCollect(st, xraySvc, syncSvc, extSvc, cfg, lg)
 		stopHistoryCleanup := cron.StartSyncHistoryCleanup(st, poolSvc, lg)
+		stopAccessCleanup := cron.StartAccessLogCleanup(st, lg)
+		stopMailCleanup := cron.StartMailResultCleanup(st, lg)
+		stopResetCleanup := cron.StartResetTokenCleanup(st, lg)
 		return func() {
 			stopPool()
 			stopXray()
 			stopHistoryCleanup()
+			stopAccessCleanup()
+			stopMailCleanup()
+			stopResetCleanup()
 		}
 	}
 	RegisterXrayRoutes(engine, &XrayHandler{instanceSvc: xraySvc, syncSvc: syncSvc, extSvc: extSvc}, authSvc.SessionMiddleware(), auth.AdminMiddleware(), AdvancedMode(cfg))
@@ -656,86 +665,83 @@ func panicRecovery(lg *slog.Logger) gin.HandlerFunc {
 	}
 }
 
-// Run 以非阻塞优雅退出方式启动 HTTP 服务
-func (s *Server) Run(ctx context.Context) error {
-	defer func() {
-		if s.mailDispatcher != nil {
-			s.mailDispatcher.Stop()
-		}
-		if s.mailResultLog != nil {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := s.mailResultLog.Stop(stopCtx); err != nil {
-				s.log.Warn("停止邮件结果日志服务失败", "err", err)
-			}
-		}
-	}()
-	if s.restoreWindow != nil {
-		stop, err := s.restoreWindow.ListenLocal()
-		if err != nil {
-			return fmt.Errorf("启动部署者恢复控制失败: %w", err)
-		}
-		defer func() {
-			if err := stop(); err != nil {
-				s.log.Warn("关闭部署者恢复控制失败", "err", err)
-			}
-		}()
-	}
-	stopBackups := func() {
-		if s.backups != nil {
-			if done := s.backups.Stop(); done != nil {
-				timer := time.NewTimer(5 * time.Second)
-				defer timer.Stop()
-				select {
-				case <-done:
-				case <-timer.C:
-					s.log.Warn("等待备份作业退出超时")
-				}
-			}
-		}
-	}
-	defer stopBackups()
-	// 采集器必须在开始接受管理请求前启动；监听失败或退出时由 defer/显式 Stop 收尾。
-	if s.providerTraffic != nil {
-		if err := s.providerTraffic.Start(ctx); err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil
-			}
-			return fmt.Errorf("启动服务器剩余流量采集失败: %w", err)
-		}
-		defer s.providerTraffic.Stop()
-	}
+// StartServices 按数据代次启动并拥有后台服务。停止函数等待本代后台写入收尾。
+func (s *Server) StartServices(ctx context.Context) (func() error, error) {
 	stopBackground := func() {}
-	if s.startBackground != nil {
-		stopBackground = sync.OnceFunc(s.startBackground())
-		defer stopBackground()
-	}
-	errCh := make(chan error, 1)
-	go func() {
-		if err := s.httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-	}()
-	select {
-	case err := <-errCh:
-		return fmt.Errorf("HTTP 服务异常退出: %w", err)
-	case <-ctx.Done(): // 非阻塞优雅退出：等待在途请求收尾
-		if s.backups != nil {
-			s.backups.Stop()
-		}
+	stop := sync.OnceValue(func() error {
+		done := s.StopBackups()
 		stopBackground()
-		// 先停止采集并在途上游链，避免 HTTP Shutdown 等待采集请求超时。
 		if s.providerTraffic != nil {
 			s.providerTraffic.Stop()
 		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("优雅退出失败: %w", err)
+		if done != nil {
+			<-done
+		}
+		if s.mailDispatcher != nil {
+			s.mailDispatcher.Stop()
 		}
 		if s.xrayInstances != nil {
 			s.xrayInstances.CloseAll()
 		}
+		return s.mailResultLog.Stop(context.Background())
+	})
+	if s.providerTraffic != nil {
+		if err := s.providerTraffic.Start(ctx); err != nil {
+			return stop, fmt.Errorf("启动服务器剩余流量采集失败: %w", err)
+		}
+	}
+	if s.startBackground != nil {
+		stopBackground = s.startBackground()
+	}
+	return stop, nil
+}
+
+// StopBackups 取消快照以释放其业务暂停及在途传输。
+func (s *Server) StopBackups() <-chan struct{} {
+	if s.backups == nil {
 		return nil
 	}
+	return s.backups.Stop()
+}
+
+func (s *Server) BindRestoreTarget() {
+	s.restoreWindow.BindTarget(s.store, s.backups)
+}
+
+// ServeHTTPUntil 保持同一个监听器，路由随数据代次替换。
+func (s *Server) ServeHTTPUntil(ctx context.Context, handler http.Handler) error {
+	s.httpSrv.Handler = handler
+	errCh := make(chan error, 1)
+	go func() { errCh <- s.httpSrv.ListenAndServe() }()
+	select {
+	case err := <-errCh:
+		return fmt.Errorf("HTTP 服务异常退出: %w", err)
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
+			return errors.Join(fmt.Errorf("优雅退出失败: %w", err), s.httpSrv.Close())
+		}
+		return nil
+	}
+}
+
+// Run 启动不需要切换生命周期的独立服务。
+func (s *Server) Run(ctx context.Context) (retErr error) {
+	stop, err := s.StartServices(ctx)
+	defer func() { retErr = errors.Join(retErr, stop()) }()
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil
+		}
+		return err
+	}
+	if s.restoreWindow != nil {
+		closeLocal, err := s.restoreWindow.ListenLocal()
+		if err != nil {
+			return fmt.Errorf("启动部署者恢复控制失败: %w", err)
+		}
+		defer func() { retErr = errors.Join(retErr, closeLocal()) }()
+	}
+	return s.ServeHTTPUntil(ctx, s.engine)
 }

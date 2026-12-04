@@ -68,3 +68,19 @@ func (f BackupFile) RestoreCurrentLink(root *os.Root) error {
 	}
 	return replaceCurrentLink(root, filepath.Join("contents", filepath.FromSlash(f.path)))
 }
+
+// VerifyCurrentLink 核对准备阶段生成的当前版本指针。
+func (f BackupFile) VerifyCurrentLink(root *os.Root) error {
+	if !f.current {
+		return nil
+	}
+	target := filepath.Join("contents", filepath.FromSlash(f.path))
+	link, err := root.Readlink(filepath.Join(filepath.Dir(target), currentLink))
+	if err != nil {
+		return err
+	}
+	if link != filepath.Base(target) {
+		return fmt.Errorf("当前版本指针与数据库声明不一致: %s", f.path)
+	}
+	return nil
+}

@@ -31,6 +31,7 @@ const (
 type setupRestoreHandler struct {
 	window *restore.Window
 	trust  *proxytrust.Policy
+	wake   func()
 }
 
 func registerSetupRestore(engine *gin.Engine, h *setupRestoreHandler) {
@@ -220,7 +221,15 @@ func (h *setupRestoreHandler) commit(c *gin.Context) {
 	if !ok {
 		return
 	}
-	restoreFail(c, h.window.CheckCommit(c.Request.Context(), grant, audience))
+	if h.wake == nil {
+		restoreFail(c, h.window.CheckCommit(c.Request.Context(), grant, audience))
+		return
+	}
+	if err := h.window.Commit(c.Request.Context(), grant, audience, h.wake); err != nil {
+		restoreFail(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, Response{Data: gin.H{"state": "switching"}})
 }
 
 func restoreFail(c *gin.Context, err error) {

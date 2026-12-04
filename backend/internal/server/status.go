@@ -83,6 +83,7 @@ func (h *StatusHandler) handle(mode string) gin.HandlerFunc {
 		OK(c, gin.H{
 			"configured":           configured,
 			"app_mode":             mode,
+			"business_ready":       !emergencyOn,
 			"advanced_mode":        advancedMode,
 			"traffic_card_enabled": h.cfg.GetBool(ctx, "traffic_card_enabled", true),
 			"emergency":            emergencyOn,

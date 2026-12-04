@@ -1,6 +1,6 @@
 # Build44.md — 整站备份、定时备份与 Setup 恢复
 
-> **文档状态**　2026-12-04，v1.12。Step 0～9 已完成本地验收。正式服务从待接管标记启动时保留读能力，并暂缓后台任务和联动写入。管理员确认后按原设置运行。下一步为同卷持久切换、服务重载与崩溃回滚。本文以 Design9 v1.11 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
+> **文档状态**　2026-12-04，v1.13。Step 0～10 已完成本地验收。恢复提交、同卷切换、故障回滚和正式服务重载已接入。下一步为私有产物发布、历史索引与浏览器下载。本文以 Design9 v1.11 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
 >
 > **编写基线**　`beta` / `89c6a17`（本地标签 `v4.1.8-beta.1`），嵌入迁移至 `0004`。Design9 在 `8089edf` 记录的测试及 Build43 Step 6 的旧版升级和备份属于历史基线。开始施工时重新记录提交、迁移序列和镜像摘要。[Design9 基线](Design9.md#63-当前代码基线验证) · [Build43 Step 6](Build43.md#step-6-验收记录2026-12-01) · [当前迁移末尾](backend/migrations/0004_provider_traffic_usage.sql)
 >
@@ -22,7 +22,7 @@
 | 7 | 部署者恢复窗口、空库门槛与持久授权 | §4.1 | ☑ 本地验收通过，见 §6.9 |
 | 8 | OIDC-only 候选登录与一次性提交证明 | §4.2、§5 | ☑ 本地验收通过，见 §6.10 |
 | 9 | 后台任务接管与远端联动写入门禁 | §5、§8.4 | ☑ 本地验收通过，见 §6.11 |
-| 10 | 同卷持久提交、回滚与服务生命周期 | §4.3、§8.4 | ☐ 未开始 |
+| 10 | 同卷持久提交、回滚与服务生命周期 | §4.3、§8.4 | ☑ 本地验收通过，见 §6.12 |
 | 11 | 产物发布、历史索引和原生下载 | §3、§8.2、§8.3 | ☐ 未开始 |
 | 12 | 定时计划、Cron 预览、去重和保留 | §8.3 | ☐ 未开始 |
 | 13 | 管理端整站备份与 Setup 恢复界面 | §1、§5、§8.2 | ☐ 未开始 |
@@ -85,7 +85,7 @@ node scripts/check-md-links.mjs Build44.md
 | `GET /api/admin/settings/backups/schedule`，`PUT /api/admin/settings/backups/schedule`，`POST /api/admin/settings/backups/schedule/preview` | 读取／修改计划、执行预览，读取只回 `password_configured`。同时提供最近执行、跳过或失败及目录可用性。 |
 | `GET /api/setup/restore/availability`，`POST /api/setup/restore/authorize` | 提供一般 Setup 可用性。操作码原子兑换后，才有操作级状态和当前上传上限。 |
 | `GET /api/setup/restore/status`，`POST /api/setup/restore/upload`，`PUT /api/setup/restore/address`，`POST /api/setup/restore/cancel` | 仅对应操作可访问。上传独立流式限额，状态可跨重启查询。同一操作可按状态重试上传、修正地址或取消。 |
-| `POST /api/setup/restore/oidc/start`，`GET /api/auth/oidc/callback`，`POST /api/setup/restore/commit` | 启动返回 `authorization_url`，回调在服务端记录短期提交证明后以 303 返回原 HTTPS 入口的 Setup，结果由受保护的状态接口读取。持久切换由 Step 10 受理。外部回调 URI 可包含受信反代前缀，须与身份提供方完整登记值一致。 |
+| `POST /api/setup/restore/oidc/start`，`GET /api/auth/oidc/callback`，`POST /api/setup/restore/commit` | 启动返回 `authorization_url`，回调在服务端记录短期提交证明后以 303 返回原 HTTPS 入口的 Setup。提交成功受理返回 `202` 和 `data.state=switching`。操作结果及 `business_ready` 由受保护的状态接口读取。外部回调 URI 可包含受信反代前缀，须与身份提供方完整登记值一致。 |
 | `GET /api/admin/settings/recovery/takeover`，`POST /api/admin/settings/recovery/takeover` | GET 返回 `state`、素材池时点、流量和 Xray 采集周期及私有备份目录可用性。POST 接受 `{"confirm":true}`，表示管理员确认旧任务已停用或旧站已下线，持久提交后返回 `active`。重复确认返回同一状态。业务冲突返回 `409`，其中 `data.state` 为 `pending_takeover`。 |
 
 | 失败类别 | 服务与界面合同 |
@@ -705,6 +705,24 @@ Go 1.26.11 下通过 `go build ./...`、`go vet ./...`、后端全量测试、`e
 
 使用 Go 1.26.11，编译、`go vet`、后端全量测试、`errgate` 和 13 个相关包的竞态测试通过。三项新增接管用例各重复验证三次。前端 53 个测试文件共 503 项通过，生产构建保留既有的 Vite 分块大小提示。Step 10 执行实际数据切换和回滚，Step 12 接入定时备份计划，Step 13 接入接管界面。
 
+### 6.12 Step 10 执行记录（2026-12-04）
+
+施工基线为干净的 `beta` / `e1d5177bd48c1a4885a5b4bb8fd76a2ca3d94c8c`，迁移链为 `0001–0005`。核对了 Step 9 Linux ARM64 镜像 `sha256:0412e8c94ed9e9a58d0ebcd865eb29ea3aa9ad506283f0611395660e88b0f4f3`。本步在同一 HTTP 监听器内替换业务服务。恢复控制面独立于 SQLite，日志、候选和原路径保留区都在 `DATA_DIR/.restore/control`。正式服务先读取日志，再打开业务数据库、迁移或判断应急模式。私有备份目录继续使用独立路径。
+
+| 用例 | 核验结果 |
+| --- | --- |
+| B44-10A · 提交准入与状态 | 初始化锁内重查空目标、候选修订和必要的 OIDC 证明。受理与证明核销写入同一窗口记录。提交返回 `202`；后续用原恢复授权读取 `state` 和 `business_ready`。业务关闭时 `/health` 提供进程探活，`/api/system/status` 全程可读并提供 `recovery_state`。 |
+| B44-10B · 同卷移动与内部就绪 | 排空旧代业务，检查旧库 WAL checkpoint、连接关闭和旁路文件，复核候选关闭状态。固定 SQLite、内容目录和公开目录的归属，以同卷改名与父目录同步安装候选。内部只读校验覆盖数据库、会话密钥、接管标记、受管文件引用与当前版本指针。 |
+| B44-10C · 失败与中断 | 在正常切换经过的同步、改名、日志和就绪边界前后分别注入错误。另用独立子进程在 checkpoint、准备、移动、就绪和提交等阶段退出，再重新读取持久记录。验证提交前还原、提交后保留候选、原不存在路径保持缺失、旧 WAL/SHM 隔离、归属冲突保留现场、同步和清理错误可重试。合成同步错误和进程退出分别取证。 |
+| B44-10D · 裸机服务 | macOS 实际 HTTP 监听完成部署者开窗、上传、提交、原授权跨重载查询和原管理员登录，定向用例重复三次。 |
+| B44-10E · 隔离 Production 卷 | Linux ARM64 Compose 使用独立的 source、target、rollback 和 blocked 卷。真实 HTTP 同进程切换后，原账号可登录，源站旧会话返回 `401`，原分享 Token 和安装包逐字节匹配，接管状态为 `pending_takeover`。`SIGKILL` 重启保留操作终态和恢复数据。启动回滚保留原 SQLite inode。损坏日志时，应急环境变量已设置，探活和控制面仍可用，初始化、应急清空和公开资源返回 `503`。故障矩阵也在独立 Linux 卷内以应用 UID 执行。 |
+
+HTTP 等待时间由建立监听器的那一代服务读取，恢复进来的 HTTP 连接级超时值在进程重启后生效。其余正式路由和后台服务由恢复后的数据库重新装配。日志清理失败时保留控制面并重试，确认就绪后才切换业务路由。隔离测试脚本和日志位于 `~/Library/Caches/vpn-sub-build44/step10-e1d5177.S4tOCcaq/`。
+
+Go 1.26.11 下编译、`go vet`、后端全量测试及 `errgate` 通过。恢复、SQLite、服务端、Setup、应急及清空包的竞态测试通过，随后复跑新增的进程重载、原始路径缺失和归属冲突用例。前端 53 个文件共 503 项通过，生产构建保留既有的 Vite 分块大小提示。隔离验收镜像为 `sha256:448b1fd80d87098aa49486add6397e8550ec48058c4accf169e1ce5560ebc85e`。测试容器和数据卷均已回收。
+
+[持久日志](backend/internal/restore/journal.go) · [切换和回滚](backend/internal/restore/switch.go) · [进程生命周期](backend/cmd/server/lifecycle.go) · [边界故障测试](backend/internal/restore/switch_test.go) · [裸机 HTTP 验收](backend/cmd/server/lifecycle_test.go)
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-12-02 | 根据 Design9 v1.4、ExportRelated1 v1.6 和 Build28、Build31、Build43 的执行结构建立 Step 0–16、实施合同和联合验收矩阵。 |
@@ -720,3 +738,4 @@ Go 1.26.11 下通过 `go build ./...`、`go vet ./...`、后端全量测试、`e
 | v1.10 | 2026-12-03 | 记录 Step 7 长目录启动和重开后终态查询的修复与补充验收。 |
 | v1.11 | 2026-12-04 | 冻结候选 OIDC 路由与证明合同，记录 Step 8 的协议、隔离、期限和提交准入验收。 |
 | v1.12 | 2026-12-04 | 冻结管理员接管接口，记录 Step 9 持久状态、联动准入、远端替身及隔离重启验收。 |
+| v1.13 | 2026-12-04 | 冻结恢复提交及就绪状态，记录 Step 10 同卷持久切换、进程重载和崩溃回滚验收。 |

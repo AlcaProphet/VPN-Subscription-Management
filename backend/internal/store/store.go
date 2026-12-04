@@ -86,6 +86,19 @@ func (s *Store) Admission() *admission.Gate { return s.admission }
 // Close 关闭数据库连接
 func (s *Store) Close() error { return s.db.Close() }
 
+// Checkpoint 截断正式库的 WAL。SQLite 通过结果列报告繁忙，单靠 SQL 错误不足以判断。
+// 调用方须先排空本代业务，在移动主文件前关闭连接并检查旁路文件已经消失。
+func (s *Store) Checkpoint(ctx context.Context) error {
+	var busy, frames, transferred int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &transferred); err != nil {
+		return err
+	}
+	if busy != 0 || frames != 0 || transferred != 0 {
+		return fmt.Errorf("SQLite WAL 未完全截断: busy=%d frames=%d transferred=%d", busy, frames, transferred)
+	}
+	return nil
+}
+
 // Migrate 版本化迁移（关键约束，Design1 §7.4）：
 // 文件命名 NNNN_<name>.sql，按版本号升序执行未应用项；
 // 单条迁移与其版本记录在同一事务内写入，任一失败即拒绝启动，不进入半迁移状态；

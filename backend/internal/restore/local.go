@@ -119,7 +119,7 @@ func RunLocalCommand(ctx context.Context, dataDir, action string) (_ string, ret
 // ListenLocal 保证同卷只有一个控制进程可受理本地命令。异常退出遗留的
 // socket 只有重新取得进程锁后才会替换，窗口记录由同一服务继续使用。
 func (s *Window) ListenLocal() (func() error, error) {
-	if s.mode != "prod" || s.store == nil {
+	if s.mode != "prod" {
 		return func() error { return nil }, nil
 	}
 	root, err := openControl(s.dataDir, true)

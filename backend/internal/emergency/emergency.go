@@ -17,6 +17,7 @@ import (
 	"vpn-sub/internal/auth"
 	"vpn-sub/internal/config"
 	"vpn-sub/internal/dataclear"
+	"vpn-sub/internal/restore"
 	"vpn-sub/internal/store"
 )
 
@@ -165,6 +166,9 @@ func (s *Service) ListAdmins(ctx context.Context) ([]AdminOption, error) {
 // ResetAdminPassword 选账号 → 设新密码（≥8）→ 确认更新；成功后递增 credential_version；
 // 接入层成功响应后进程退出（exit），由 compose restart 拉起
 func (s *Service) ResetAdminPassword(ctx context.Context, userID int64, newPassword string) error {
+	if err := restore.CheckIdle(s.dataDir); err != nil {
+		return err
+	}
 	if err := auth.ValidatePassword(newPassword); err != nil {
 		return err
 	}
@@ -193,6 +197,9 @@ func (s *Service) ResetAdminPassword(ctx context.Context, userID int64, newPassw
 // 无法打开/损坏时降级为删除数据库文件 + 版本文件目录 + /public 资源后重建空库；
 // 接入层成功响应后进程退出（exit），重启后进入正常 Setup
 func (s *Service) Reinitialize(ctx context.Context) error {
+	if err := restore.CheckIdle(s.dataDir); err != nil {
+		return err
+	}
 	if s.dbReadable {
 		// 路径 A：SQL 清空（复用 dataclear 清库逻辑）+ 删数据文件
 		if err := s.store.TxImmediate(ctx, func(tx *sql.Tx) error {

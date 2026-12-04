@@ -42,24 +42,26 @@ const (
 )
 
 type windowRecord struct {
-	Format    int                  `json:"format"`
-	ID        string               `json:"window_id"`
-	Until     time.Time            `json:"window_until"`
-	Closed    time.Time            `json:"closed_at,omitempty"`
-	Code      string               `json:"code_digest,omitempty"`
-	CodeUntil time.Time            `json:"code_until,omitempty"`
-	Operation string               `json:"operation_id,omitempty"`
-	Phase     phase                `json:"phase,omitempty"`
-	Grant     string               `json:"grant_digest,omitempty"`
-	Audience  string               `json:"audience,omitempty"`
-	Failure   string               `json:"failure,omitempty"`
-	Candidate stagedAuthentication `json:"candidate,omitempty"`
-	OIDC      *oidcAttempt         `json:"oidc_attempt,omitempty"`
-	Proof     *oidcProof           `json:"oidc_proof,omitempty"`
+	Format         int                  `json:"format"`
+	ID             string               `json:"window_id"`
+	Until          time.Time            `json:"window_until"`
+	Closed         time.Time            `json:"closed_at,omitempty"`
+	Code           string               `json:"code_digest,omitempty"`
+	CodeUntil      time.Time            `json:"code_until,omitempty"`
+	Operation      string               `json:"operation_id,omitempty"`
+	Phase          phase                `json:"phase,omitempty"`
+	Grant          string               `json:"grant_digest,omitempty"`
+	Audience       string               `json:"audience,omitempty"`
+	Failure        string               `json:"failure,omitempty"`
+	Candidate      stagedAuthentication `json:"candidate,omitempty"`
+	OIDC           *oidcAttempt         `json:"oidc_attempt,omitempty"`
+	Proof          *oidcProof           `json:"oidc_proof,omitempty"`
+	SwitchRevision string               `json:"switch_revision,omitempty"`
 }
 
 func (r windowRecord) valid() bool {
-	if r.Format != 1 || !validID(r.ID) || r.Until.IsZero() || r.Closed.After(r.Until) {
+	if r.Format != 1 || !validID(r.ID) || r.Until.IsZero() ||
+		r.Closed.After(r.Until) && r.Phase != succeeded && r.Phase != rolledBack {
 		return false
 	}
 	if (r.Code == "") != r.CodeUntil.IsZero() || r.Code != "" && !validDigest(r.Code) ||
@@ -81,6 +83,9 @@ func (r windowRecord) valid() bool {
 		return r.Phase == "" && r.Grant == ""
 	}
 	if !validID(r.Operation) {
+		return false
+	}
+	if r.SwitchRevision != "" && (r.Phase != switching || !validID(r.SwitchRevision)) {
 		return false
 	}
 	switch r.Phase {
@@ -154,28 +159,38 @@ func readWindow(root *os.Root) (windowRecord, error) {
 }
 
 func readRecord(root *os.Root, name string) (_ windowRecord, retErr error) {
-	info, err := root.Lstat(name)
-	if err != nil {
+	var record windowRecord
+	if err := readControlJSON(root, name, &record); err != nil {
 		return windowRecord{}, err
 	}
-	if info.Mode() != 0o600 || info.Size() > 16<<10 {
+	if !record.valid() {
 		return windowRecord{}, ErrWindowRecord
+	}
+	return record, nil
+}
+
+func readControlJSON(root *os.Root, name string, dst any) (retErr error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if info.Mode() != 0o600 || info.Size() > 16<<10 {
+		return ErrWindowRecord
 	}
 	f, err := root.Open(name)
 	if err != nil {
-		return windowRecord{}, ErrWindowRecord
+		return ErrWindowRecord
 	}
 	defer func() { retErr = errors.Join(retErr, f.Close()) }()
 	decoder := json.NewDecoder(io.LimitReader(f, 16<<10))
 	decoder.DisallowUnknownFields()
-	var record windowRecord
-	if err := decoder.Decode(&record); err != nil || !record.valid() {
-		return windowRecord{}, ErrWindowRecord
+	if err := decoder.Decode(dst); err != nil {
+		return ErrWindowRecord
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return windowRecord{}, ErrWindowRecord
+		return ErrWindowRecord
 	}
-	return record, nil
+	return nil
 }
 
 func writeWindow(root *os.Root, record windowRecord) error {
@@ -183,32 +198,36 @@ func writeWindow(root *os.Root, record windowRecord) error {
 }
 
 func writeRecord(root *os.Root, name string, record windowRecord) (retErr error) {
+	return writeControlJSON(root, name, recordNext, record, func(_ string, action func() error) error { return action() })
+}
+
+func writeControlJSON(root *os.Root, name, next string, record any, step switchStep) (retErr error) {
 	// 未改名的临时记录从未生效。它可在本锁内替换，旧记录始终可读。
-	if err := root.Remove(recordNext); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := root.Remove(next); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	f, err := root.OpenFile(recordNext, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := root.OpenFile(next, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if retErr != nil {
-			if err := root.Remove(recordNext); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := root.Remove(next); err != nil && !errors.Is(err, os.ErrNotExist) {
 				retErr = errors.Join(retErr, err)
 			}
 		}
 	}()
 	err = json.NewEncoder(f).Encode(record)
 	if err == nil {
-		err = f.Sync()
+		err = step("file_sync", f.Sync)
 	}
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	if err := root.Rename(recordNext, name); err != nil {
+	if err := step("rename", func() error { return root.Rename(next, name) }); err != nil {
 		return err
 	}
-	return syncDirectory(root)
+	return step("directory_sync", func() error { return syncDirectory(root) })
 }
 
 // saveTerminalResult 在新窗口替换旧窗口前固定尚可查询的结果。归档中不保留
