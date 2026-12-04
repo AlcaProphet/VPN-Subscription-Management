@@ -47,7 +47,7 @@ func NewRecoveryControl(window *restore.Window, state func() string, lg *slog.Lo
 	})
 	engine.GET(restorePath+"/availability", func(c *gin.Context) { OK(c, gin.H{"available": window.Available()}) })
 	engine.GET(restorePath+"/status", h.status)
-	if err := registerStatic(engine, ""); err != nil {
+	if err := registerStatic(engine, "", trust); err != nil {
 		return nil, err
 	}
 	return &Server{engine: engine, httpSrv: newHTTPServer(":"+port, engine, cfg)}, nil

@@ -4,6 +4,7 @@ import { setActivePinia, createPinia } from 'pinia'
 import { AxiosError } from 'axios'
 import { http, ApiError } from '@/api/request'
 import { useAuthStore } from '@/stores/auth'
+import { batchApproveApi } from '@/api/approval'
 
 // mock 路由跳转
 const pushMock = vi.fn()
@@ -74,5 +75,16 @@ describe('axios 拦截器', () => {
     expect(localStorage.getItem('token')).toBe('existing-token')
     expect(auth.token).toBe('existing-token')
     expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it.each([0, 1])('批量审批接管冲突保留通过 %d 条的回执和重试提示', async (succeeded) => {
+    const message = '站点等待后台任务接管，请由管理员确认接管后重试'
+    http.defaults.adapter = async () => {
+      throw new AxiosError('Conflict', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 409,
+        data: { code: 409, message, data: { state: 'pending_takeover', succeeded, failed: 1 } },
+      } as never)
+    }
+    await expect(batchApproveApi([13, 14])).resolves.toEqual({ succeeded, failed: 1, takeoverMessage: message })
   })
 })

@@ -1,5 +1,5 @@
 // api/approval.ts：审批中心接口（Build3 Step 2）
-import { http } from './request'
+import { ApiError, http } from './request'
 
 export interface PendingUser {
   id: number
@@ -15,5 +15,22 @@ export const listApprovals = (q: { page: number; size: number }) =>
   http.get<any, { list: PendingUser[]; total: number }>('/admin/approvals', { params: q })
 export const approve = (id: number) => http.post(`/admin/approvals/${id}/approve`)
 export const reject = (id: number) => http.post(`/admin/approvals/${id}/reject`)
-export const batchApproveApi = (ids: number[]) =>
-  http.post<any, { succeeded: number; failed: number }>('/admin/approvals/batch_approve', { ids })
+interface BatchApprovalResult {
+  succeeded: number
+  failed: number
+  takeoverMessage?: string
+}
+
+export async function batchApproveApi(ids: number[]): Promise<BatchApprovalResult> {
+  try {
+    return await http.post<unknown, BatchApprovalResult>('/admin/approvals/batch_approve', { ids })
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      const result = (err.details as { data?: Partial<BatchApprovalResult> & { state?: string } } | undefined)?.data
+      if (result?.state === 'pending_takeover' && typeof result.succeeded === 'number' && typeof result.failed === 'number') {
+        return { succeeded: result.succeeded, failed: result.failed, takeoverMessage: err.message }
+      }
+    }
+    throw err
+  }
+}

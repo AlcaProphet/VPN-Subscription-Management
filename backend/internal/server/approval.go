@@ -97,19 +97,16 @@ func (h *ApprovalHandler) batchApprove(c *gin.Context) {
 		return
 	}
 	succeeded, failed, err := h.approvalSvc.BatchApprove(c.Request.Context(), req.IDs)
+	result := gin.H{"succeeded": succeeded, "failed": failed}
 	if errors.Is(err, store.ErrTakeoverPending) {
-		if succeeded == 0 {
-			failTakeover(c, err)
-			return
-		}
-		OK(c, gin.H{"succeeded": succeeded, "failed": failed, "takeover_pending": true, "message": err.Error()})
+		takeoverConflict(c, result)
 		return
 	}
 	if err != nil {
 		Fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	OK(c, gin.H{"succeeded": succeeded, "failed": failed})
+	OK(c, result)
 }
 
 // smtpTest 可将测试邮件发送至指定邮箱；留空时使用当前管理员邮箱。

@@ -47,10 +47,15 @@ func failTakeover(c *gin.Context, err error) bool {
 	if !errors.Is(err, store.ErrTakeoverPending) {
 		return false
 	}
+	takeoverConflict(c, gin.H{})
+	return true
+}
+
+func takeoverConflict(c *gin.Context, data gin.H) {
+	data["state"] = store.RecoveryPendingTakeover
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusConflict, Response{
 		Code: http.StatusConflict, Message: store.ErrTakeoverPending.Error(),
-		Data: gin.H{"state": store.RecoveryPendingTakeover},
+		Data: data,
 	})
-	return true
 }

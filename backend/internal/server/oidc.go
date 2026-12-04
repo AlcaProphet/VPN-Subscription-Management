@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"net/url"
@@ -50,7 +51,35 @@ func RegisterOidcRoutes(engine *gin.Engine, h *OidcHandler, sessionMW gin.Handle
 	})
 }
 
-const stateCookie = "oidc_state"
+const (
+	stateCookie      = "oidc_state"
+	oidcLoginTicket  = "oidc_login_ticket"
+	oidcExchangePath = "/api/auth/oidc/exchange"
+)
+
+func (h *OidcHandler) callbackAppPrefix(r *http.Request) string {
+	prefix, valid := forwardedAppPrefix(r, h.trust)
+	if prefix != "" || !valid || h.cfg == nil {
+		return prefix
+	}
+	// 独立根路径回调可与带前缀的前端共用主机，换票仍在前端入口进行。
+	trusted := h.trust != nil && h.trust.Trusted(r.RemoteAddr)
+	entry, entryErr := url.Parse(setup.DeriveFrontendURL(r, trusted))
+	frontend, frontendErr := url.Parse(h.cfg.GetOr(r.Context(), config.KeyFrontendURL))
+	if entryErr != nil || frontendErr != nil || !strings.EqualFold(entry.Scheme, frontend.Scheme) ||
+		!strings.EqualFold(entry.Hostname(), frontend.Hostname()) {
+		return ""
+	}
+	defaultPort := "80"
+	if entry.Scheme == "https" {
+		defaultPort = "443"
+	}
+	if cmp.Or(entry.Port(), defaultPort) != cmp.Or(frontend.Port(), defaultPort) {
+		return ""
+	}
+	prefix, _ = normalizeAppPrefix(frontend.EscapedPath())
+	return prefix
+}
 
 // requestIsSecure 判定当前请求是否视为 HTTPS：TLS 直连 > 可信 X-Forwarded-Proto > frontend_url 兜底。
 func (h *OidcHandler) requestIsSecure(c *gin.Context) bool {
@@ -93,60 +122,61 @@ func (h *OidcHandler) login(c *gin.Context) {
 
 func (h *OidcHandler) callback(c *gin.Context) {
 	ctx := c.Request.Context()
+	prefix := h.callbackAppPrefix(c.Request)
 	cookieState, err := c.Cookie(stateCookie)
 	paramState := c.Query("state")
 	// 三重校验前两层：Cookie state == 回调参数 state（第三层：存储记录存在）
 	if err != nil || cookieState == "" || cookieState != paramState {
-		c.Redirect(http.StatusFound, "/login?oidc_error=state_mismatch")
+		c.Redirect(http.StatusFound, prefix+"/login?oidc_error=state_mismatch")
 		return
 	}
 	rec, err := h.oidcSvc.ConsumeState(ctx, paramState) // 用后即删
 	if err != nil {
-		c.Redirect(http.StatusFound, "/login?oidc_error=state_expired")
+		c.Redirect(http.StatusFound, prefix+"/login?oidc_error=state_expired")
 		return
 	}
 	id, err := h.oidcSvc.Exchange(ctx, rec, c.Query("code"))
 	if err != nil {
-		c.Redirect(http.StatusFound, "/login?oidc_error=exchange_failed")
+		c.Redirect(http.StatusFound, prefix+"/login?oidc_error=exchange_failed")
 		return
 	}
 	switch rec.Intent {
 	case "bind":
 		if err := h.oidcSvc.ResolveBind(ctx, rec, id); err != nil {
-			c.Redirect(http.StatusFound, "/profile?oidc_bind_error="+url.QueryEscape(err.Error()))
+			c.Redirect(http.StatusFound, prefix+"/profile?oidc_bind_error="+url.QueryEscape(err.Error()))
 			return
 		}
-		c.Redirect(http.StatusFound, "/profile?oidc_bound=1") // 不签发会话
+		c.Redirect(http.StatusFound, prefix+"/profile?oidc_bound=1") // 不签发会话
 	case "login":
 		res, err := h.oidcSvc.ResolveLoginForFlow(ctx, rec, id)
 		if failTakeover(c, err) {
 			return
 		}
 		if err != nil {
-			c.Redirect(http.StatusFound, "/login?oidc_error=resolve_failed")
+			c.Redirect(http.StatusFound, prefix+"/login?oidc_error=resolve_failed")
 			return
 		}
 		if res.Pending {
-			c.Redirect(http.StatusFound, "/pending") // 不签发会话，不经凭据中转页
+			c.Redirect(http.StatusFound, prefix+"/pending") // 不签发会话，不经凭据中转页
 			return
 		}
 		if res.User == nil { // 冲突（已绑定其他 OIDC/已禁用/邮箱未验证）
-			c.Redirect(http.StatusFound, "/login?oidc_error="+url.QueryEscape(res.Message))
+			c.Redirect(http.StatusFound, prefix+"/login?oidc_error="+url.QueryEscape(res.Message))
 			return
 		}
 		// R31-07：会话签发与 ticket 写入同事务，且仍绑定本次发起时固定的流程指纹。
 		ticket, _, err := h.oidcSvc.IssueLoginSessionForFlow(ctx, res.User.ID, res.User.CredentialVersion, res.FlowHash)
 		if err != nil {
 			if errors.Is(err, oidc.ErrOidcDisabled) || errors.Is(err, oidc.ErrOidcFlowInvalid) {
-				c.Redirect(http.StatusFound, "/login?oidc_error=oidc_disabled")
+				c.Redirect(http.StatusFound, prefix+"/login?oidc_error=oidc_disabled")
 				return
 			}
-			c.Redirect(http.StatusFound, "/login?oidc_error=exchange_failed")
+			c.Redirect(http.StatusFound, prefix+"/login?oidc_error=exchange_failed")
 			return
 		}
 		c.SetSameSite(http.SameSiteLaxMode)
-		c.SetCookie("oidc_login_ticket", ticket, 60, "/api/auth/oidc/exchange", "", h.requestIsSecure(c), true)
-		c.Redirect(http.StatusFound, "/login/callback") // 不再携带任何查询参数
+		c.SetCookie(oidcLoginTicket, ticket, 60, prefix+oidcExchangePath, "", h.requestIsSecure(c), true)
+		c.Redirect(http.StatusFound, prefix+"/login/callback") // 不再携带任何查询参数
 	}
 }
 
@@ -196,8 +226,10 @@ func (h *OidcHandler) mockLogin(c *gin.Context) {
 // exchange 读取一次性 HttpOnly ticket，调用 OIDC 业务层消费后返回会话 token；
 // 严格一次性，且不留查询参数痕迹。无效/过期 ticket 统一 401，数据库清理失败按 500 处理。
 func (h *OidcHandler) exchange(c *gin.Context) {
-	ticket, err := c.Cookie("oidc_login_ticket")
-	c.SetCookie("oidc_login_ticket", "", -1, "/api/auth/oidc/exchange", "", h.requestIsSecure(c), true)
+	ticket, err := c.Cookie(oidcLoginTicket)
+	prefix, _ := forwardedAppPrefix(c.Request, h.trust)
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oidcLoginTicket, "", -1, prefix+oidcExchangePath, "", h.requestIsSecure(c), true)
 	if err != nil || ticket == "" {
 		Fail(c, http.StatusUnauthorized, "换票凭据缺失或已过期")
 		return

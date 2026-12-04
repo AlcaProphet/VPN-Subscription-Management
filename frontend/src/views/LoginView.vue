@@ -8,6 +8,7 @@ import { useSystemStore } from '@/stores/system'
 import { useTheme } from '@/theme'
 import { mockLogin } from '@/api/oidc'
 import { getPublicAnnouncement } from '@/api/settings'
+import { appPath } from '@/utils/appPath'
 import CaptchaWidget from '@/components/CaptchaWidget.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 
@@ -84,7 +85,7 @@ const showOidcLogin = computed(() => {
 
 // 真实提供商登录：跳转后端发起授权
 function startOidcLogin() {
-  window.location.href = '/api/auth/oidc/login'
+  window.location.href = appPath('/api/auth/oidc/login')
 }
 
 async function onSubmit() {

@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { Button, Result, Space, Alert } from 'ant-design-vue'
 import { exchangeOidc } from '@/api/oidc'
 import { useAuthStore } from '@/stores/auth'
+import { appPath } from '@/utils/appPath'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -13,7 +14,7 @@ const errorMessage = ref('')
 const contactVisible = ref(false)
 
 function startOidcLogin() {
-  window.location.href = '/api/auth/oidc/login'
+  window.location.href = appPath('/api/auth/oidc/login')
 }
 
 onMounted(async () => {

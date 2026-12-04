@@ -104,7 +104,9 @@ async function confirmBatch() {
   batchLoading.value = true
   try {
     const res = await batchApproveApi(selected.value)
-    Notify.success(`通过 ${res.succeeded} 条${res.failed ? `，失败 ${res.failed} 条` : ''}`)
+    const summary = `通过 ${res.succeeded} 条${res.failed ? `，失败 ${res.failed} 条` : ''}`
+    if (res.takeoverMessage) Notify.warning(`${summary}。${res.takeoverMessage}`)
+    else Notify.success(summary)
     selected.value = []
     batchOpen.value = false
     await load()

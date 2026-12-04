@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"mime"
@@ -12,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"vpn-sub/internal/log"
+	"vpn-sub/internal/proxytrust"
 	"vpn-sub/web"
 )
 
@@ -25,7 +27,7 @@ func securityHeaders() gin.HandlerFunc {
 
 // registerStatic 静态资源分级 + SPA 回退（Design1 §5.6，缓存策略见 Design1 表格）。
 // 需在 health/status 之后注册（NoRoute 兜底不影响已注册路由）。
-func registerStatic(engine *gin.Engine, dataDir string) error {
+func registerStatic(engine *gin.Engine, dataDir string, trust *proxytrust.Policy) error {
 	distFS, err := fs.Sub(web.DistFS, "dist")
 	if err != nil {
 		return fmt.Errorf("提取嵌入前端产物失败: %w", err)
@@ -113,7 +115,11 @@ func registerStatic(engine *gin.Engine, dataDir string) error {
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		c.Data(http.StatusOK, "text/html; charset=utf-8", indexHTML)
+		html := indexHTML
+		if prefix, _ := forwardedAppPrefix(c.Request, trust); prefix != "" {
+			html = bytes.Replace(indexHTML, []byte(`<base href="/">`), []byte(`<base href="`+prefix+`/">`), 1)
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", html)
 	})
 	return nil
 }

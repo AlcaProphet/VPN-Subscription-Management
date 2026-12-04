@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
-	"regexp"
 	"strings"
 	"time"
 
@@ -77,8 +75,6 @@ func setupInitializationGate(window *restore.Window, restoreHandler *setupRestor
 	}
 }
 
-var restorePrefix = regexp.MustCompile(`^/[A-Za-z0-9._~/\-]+$`)
-
 // externalBinding 使用当前请求经信任策略得到的 HTTPS 入口。浏览器
 // Origin 只包含 scheme 和 authority，Cookie 和授权还限定实际代理前缀。
 func (h *setupRestoreHandler) externalBinding(c *gin.Context, change bool) (audience, cookiePath string, ok bool) {
@@ -97,12 +93,9 @@ func (h *setupRestoreHandler) externalBinding(c *gin.Context, change bool) (audi
 	if change && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != base) {
 		return "", "", false
 	}
-	prefix := ""
-	if trusted {
-		prefix = strings.TrimSuffix(r.Header.Get("X-Forwarded-Prefix"), "/")
-		if prefix != "" && (len(prefix) > 1024 || !restorePrefix.MatchString(prefix) || path.Clean(prefix) != prefix) {
-			return "", "", false
-		}
+	prefix, valid := forwardedAppPrefix(r, h.trust)
+	if !valid {
+		return "", "", false
 	}
 	return base + prefix, prefix + restorePath, true
 }

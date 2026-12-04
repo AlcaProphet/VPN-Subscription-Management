@@ -4,8 +4,9 @@ import { message } from 'ant-design-vue'
 import router from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { useSystemStore } from '@/stores/system'
+import { appPath } from '@/utils/appPath'
 
-export const http = axios.create({ baseURL: '/api', timeout: 15000 })
+export const http = axios.create({ baseURL: appPath('/api'), timeout: 15000 })
 
 // 请求拦截：自动携带会话凭据
 http.interceptors.request.use((cfg) => {

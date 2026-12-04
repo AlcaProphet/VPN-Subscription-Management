@@ -174,7 +174,32 @@ func TestRestoredSiteTakeoverRoutesAndWake(t *testing.T) {
 		}
 	}
 	providerTrafficRequireStatus(t, profileReq(t, srv, http.MethodPut, "/api/admin/nodes/22/toggle", admin, map[string]bool{"enabled": false}), http.StatusOK)
-	providerTrafficRequireStatus(t, profileReq(t, srv, http.MethodPost, "/api/admin/approvals/14/approve", admin, nil), http.StatusOK)
+	for _, test := range []struct {
+		ids       []int
+		succeeded int
+	}{
+		{[]int{13}, 0},
+		{[]int{13, 14}, 1},
+	} {
+		w := profileReq(t, srv, http.MethodPost, "/api/admin/approvals/batch_approve", admin, map[string][]int{"ids": test.ids})
+		providerTrafficRequireStatus(t, w, http.StatusConflict)
+		assertProviderTrafficNoStore(t, w)
+		var result struct {
+			Data struct {
+				State     string
+				Succeeded int
+				Failed    int
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil ||
+			result.Data.State != "pending_takeover" || result.Data.Succeeded != test.succeeded || result.Data.Failed != 1 {
+			t.Fatalf("批量审批暂缓回执错误: %s %v", w.Body.Bytes(), err)
+		}
+	}
+	var localStatus string
+	if err := srv.store.DB().QueryRowContext(ctx, "SELECT status FROM users WHERE id = 14").Scan(&localStatus); err != nil || localStatus != "active" {
+		t.Fatalf("纯本地审批未提交: %s %v", localStatus, err)
+	}
 	var conflicts int
 	if err := srv.store.DB().QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM users WHERE id = 11 AND status = 'active' AND group_id = 21 AND credential_version = 0)

@@ -1,7 +1,8 @@
 // api/emergency.ts：应急恢复端点（Build3 Step 6）——独立 axios 实例，不走 401 拦截器（应急模式无会话）
 import axios from 'axios'
+import { appPath } from '@/utils/appPath'
 
-const emergencyHttp = axios.create({ baseURL: '/api/emergency' })
+const emergencyHttp = axios.create({ baseURL: appPath('/api/emergency') })
 
 export interface AdminOption {
   id: number

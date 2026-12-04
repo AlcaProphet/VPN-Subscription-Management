@@ -4,6 +4,7 @@ import { message } from 'ant-design-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSystemStore } from '@/stores/system'
 import { me } from '@/api/auth'
+import { appPath } from '@/utils/appPath'
 
 // 版本管理子路由：四条均复用 VersionManageView，按 ownerType 传参（UI §7.1）；
 // prefix 为相对路径（axios baseURL=/api），禁止带 /api 前缀（否则拼成 /api/api/ 被 SPA 回退吞掉）
@@ -73,7 +74,7 @@ const routes = [
   ...versionRoutes,
 ]
 
-const router = createRouter({ history: createWebHistory(), routes })
+const router = createRouter({ history: createWebHistory(appPath('/')), routes })
 
 // 顶部进度条：轻量自实现（2px 主色蓝固定定位条；禁止引入 NProgress 库，Build1 约束 4）
 let barEl: HTMLElement | null = null

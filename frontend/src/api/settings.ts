@@ -1,6 +1,7 @@
 // api/settings.ts：面板配置接口（Build3 Step 3）——按分区独立 GET/PUT
 import axios from 'axios'
 import { http } from './request'
+import { appPath } from '@/utils/appPath'
 
 export type OidcParamsState =
   | 'not_configured'
@@ -176,10 +177,10 @@ export const saveAnnouncement = (data: NoticeSettings) => http.put('/admin/setti
 export const getDebug = () => http.get<any, { on: boolean }>('/admin/settings/debug')
 export const saveDebug = (on: boolean) => http.put('/admin/settings/debug', { on })
 // 站点信息公开端点（无需鉴权，独立 axios 实例）
-export const siteInfoPublic = () => axios.get<any, { data: { code: number; data: SiteInfo } }>('/api/site/info').then((r) => r.data.data)
+export const siteInfoPublic = () => axios.get<any, { data: { code: number; data: SiteInfo } }>(appPath('/api/site/info')).then((r) => r.data.data)
 // 公告/页脚公开端点（无需鉴权，未登录可获取——Design1 §3.3/§5.2；R07-02/R10-07）
 export const getPublicAnnouncement = () =>
-  axios.get<any, { data: { code: number; data: NoticeSettings } }>('/api/public/announcement').then((r) => r.data.data)
+  axios.get<any, { data: { code: number; data: NoticeSettings } }>(appPath('/api/public/announcement')).then((r) => r.data.data)
 
 // --- 运维端点（Build3 Step 4：配置导入导出/备份下载/一键清空） ---
 export const exportConfig = (password: string) =>

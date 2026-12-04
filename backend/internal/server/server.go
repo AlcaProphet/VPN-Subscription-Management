@@ -547,7 +547,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	RegisterVersionOwnerRoutes(engine, &VersionOwnerHandler{
 		versionSvc: versionSvc, subSvc: subSvc, ruleSvc: ruleSvc, shareSvc: shareSvc, customSvc: customSvc,
 	}, authSvc.SessionMiddleware(), auth.AdminMiddleware())
-	if err := registerStatic(engine, dataDir); err != nil {
+	if err := registerStatic(engine, dataDir, trust); err != nil {
 		mailDispatcher.Stop()
 		stopCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -590,7 +590,7 @@ func NewEmergency(st *store.Store, cfg *config.Service, emSvc *emergency.Service
 	})
 	// 应急端点（仅应急模式注册）
 	RegisterEmergencyRoutes(engine, &EmergencyHandler{emSvc: emSvc})
-	if err := registerStatic(engine, dataDir); err != nil {
+	if err := registerStatic(engine, dataDir, trust); err != nil {
 		return nil, err
 	}
 	return s, nil

@@ -29,7 +29,7 @@ func TestPublicFilesAreIsolatedFromPrivateBackupStorage(t *testing.T) {
 	must(os.WriteFile(filepath.Join(public, "installers", "app.zip"), []byte("installation"), 0o644))
 	must(os.Symlink("../.backups", filepath.Join(public, "archive")))
 	engine := gin.New()
-	must(registerStatic(engine, dir))
+	must(registerStatic(engine, dir, nil))
 	for _, route := range []string{"/public/archive/secret.vpnbackup", "/public/.backups/secret.vpnbackup"} {
 		response := httptest.NewRecorder()
 		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, route, nil))
