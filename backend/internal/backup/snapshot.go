@@ -92,6 +92,10 @@ func (s *Service) withSnapshot(ctx context.Context, mode Mode, consume func(cont
 		return err
 	}
 	defer finish()
+	return s.runSnapshot(ctx, mode, "", func() {}, consume)
+}
+
+func (s *Service) runSnapshot(ctx context.Context, mode Mode, workName string, snapshotting func(), consume func(context.Context, FixedSnapshot) error) (retErr error) {
 	root, err := openWorkDirectory(s.dataDir)
 	if err != nil {
 		return err
@@ -100,12 +104,17 @@ func (s *Service) withSnapshot(ctx context.Context, mode Mode, consume func(cont
 	if err := checkSpace(root, nil, spaceNeed{}); err != nil {
 		return err
 	}
-	work, err := newWorkspace(root)
+	var work *workspace
+	if workName == "" {
+		work, err = newWorkspace(root)
+	} else {
+		work, err = createWorkspace(root, workName)
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, work.remove()) }()
-	snap, err := s.fix(ctx, mode, work)
+	snap, err := s.fix(ctx, mode, work, snapshotting)
 	if err != nil {
 		return err
 	}
@@ -149,7 +158,7 @@ func (s *Service) Stop() <-chan struct{} {
 	return s.done
 }
 
-func (s *Service) fix(ctx context.Context, mode Mode, work *workspace) (snap FixedSnapshot, retErr error) {
+func (s *Service) fix(ctx context.Context, mode Mode, work *workspace, snapshotting func()) (snap FixedSnapshot, retErr error) {
 	resume, drain, err := s.store.Admission().Pause(mode == Maintenance)
 	if err != nil {
 		return snap, err
@@ -165,6 +174,7 @@ func (s *Service) fix(ctx context.Context, mode Mode, work *workspace) (snap Fix
 	if err != nil {
 		return snap, errors.Join(cause, err)
 	}
+	snapshotting()
 	fixCtx, stop := context.WithTimeoutCause(ctx, s.fixLimit, ErrFixTimeout)
 	defer stop()
 	snap, err = s.fixFiles(fixCtx, work)

@@ -28,7 +28,7 @@ func embeddedPage(c *gin.Context) bool {
 // backupGate 放在会读库的通用中间件之前。备份端点仍经过实时会话和角色校验。
 func backupGate(gate *admission.Gate) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if embeddedPage(c) || (c.Request.Method == http.MethodGet && c.FullPath() == legacyBackupPath) {
+		if embeddedPage(c) || isBackupsPath(c.FullPath()) || (c.Request.Method == http.MethodGet && c.FullPath() == legacyBackupPath) {
 			c.Next()
 			return
 		}

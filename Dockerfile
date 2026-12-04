@@ -14,7 +14,8 @@ RUN go mod download
 COPY backend/ ./
 # 用真实前端产物替换 embed 占位目录，再编译进二进制
 COPY --from=frontend /build/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
+ARG APP_BUILD_VERSION=
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X vpn-sub/internal/backup.buildVersion=${APP_BUILD_VERSION}" -o /out/server ./cmd/server
 
 # ============ 阶段三：最小运行时 ============
 FROM alpine:3.24

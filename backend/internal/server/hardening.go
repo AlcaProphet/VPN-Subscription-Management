@@ -51,7 +51,7 @@ func bodyLimitMiddleware(cfg *config.Service) gin.HandlerFunc {
 			// 专用流式接收在授权和卷容量检查后计算实际字节上限。
 			c.Next()
 			return
-		case isRestorePath(path):
+		case isRestorePath(path), isBackupsPath(path):
 			limit = 16 << 10
 		case path == "/api/setup/import" || path == "/api/admin/settings/import":
 			limit = MaxImportRequestBodyBytes
@@ -74,7 +74,7 @@ func bodyLimitMiddleware(cfg *config.Service) gin.HandlerFunc {
 
 func restoreNoStore() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if isRestorePath(c.Request.URL.Path) || c.FullPath() == config.OidcCallbackPath {
+		if isRestorePath(c.Request.URL.Path) || isBackupsPath(c.Request.URL.Path) || c.FullPath() == config.OidcCallbackPath {
 			c.Header("Cache-Control", "no-store")
 		}
 		if c.FullPath() == config.OidcCallbackPath {

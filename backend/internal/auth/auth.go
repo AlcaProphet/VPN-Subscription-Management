@@ -186,10 +186,21 @@ const (
 
 // SessionMiddleware 会话校验层：解析凭据 → 实时查库取用户 → 比对 credential_version → 校验 status=active
 func (s *Service) SessionMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
+	return s.SessionMiddlewareFrom(func(c *gin.Context) string {
 		header := c.GetHeader("Authorization")
 		tokenStr := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-		if tokenStr == "" || tokenStr == header {
+		if tokenStr == header {
+			return ""
+		}
+		return tokenStr
+	})
+}
+
+// SessionMiddlewareFrom 对受限交接入口使用同一套实时会话校验。
+func (s *Service) SessionMiddlewareFrom(token func(*gin.Context) string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		tokenStr := token(c)
+		if tokenStr == "" {
 			response.Fail(c, http.StatusUnauthorized, "会话凭据缺失")
 			c.Abort()
 			return

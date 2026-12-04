@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -46,23 +47,6 @@ func (s *Service) WithArchive(ctx context.Context, mode Mode, archiveDir, appVer
 		return ErrArchivePassword
 	}
 	return s.WithSnapshot(ctx, mode, func(ctx context.Context, snap FixedSnapshot) (retErr error) {
-		m, err := makeManifest(ctx, snap, s.mode, appVersion, envelope)
-		if err != nil {
-			return err
-		}
-		if _, err := m.validate(envelope); err != nil {
-			return err
-		}
-		manifest, err := json.Marshal(m)
-		if err != nil {
-			return err
-		}
-		if len(manifest) > maxManifest {
-			return ErrArchiveLimit
-		}
-		if err := checkTarBudget(len(manifest), m.Files); err != nil {
-			return err
-		}
 		archive, err := openArchiveDirectory(s.dataDir, archiveDir)
 		if err != nil {
 			return err
@@ -73,26 +57,7 @@ func (s *Service) WithArchive(ctx context.Context, mode Mode, archiveDir, appVer
 			return err
 		}
 		defer func() { retErr = errors.Join(retErr, work.remove()) }()
-		check := func(n uint64) error {
-			return s.archiveSpace(snap.work.root, work.root, spaceNeed{artifact: n})
-		}
-		if err := check(0); err != nil {
-			return err
-		}
-		out, err := work.root.OpenFile(archiveTempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		err = finishArchiveFile(out, func() error {
-			limited := &archiveOutput{ctx: ctx, out: out, remaining: maxUploadBytes, check: check}
-			buffered := bufio.NewWriterSize(limited, 1<<20)
-			if err := s.encodeArchive(ctx, buffered, envelope, password, func(tw *tar.Writer) error {
-				return writeTarContents(ctx, tw, snap.work.root, manifest, m.Files)
-			}); err != nil {
-				return err
-			}
-			return buffered.Flush()
-		}, func() error { return errors.Join(ctx.Err(), check(0)) })
+		m, _, err := s.writeArchive(ctx, snap, work, appVersion, envelope, password, 0)
 		if err != nil {
 			return err
 		}
@@ -101,6 +66,49 @@ func (s *Service) WithArchive(ctx context.Context, mode Mode, archiveDir, appVer
 		}
 		return consume(ctx, m, filepath.Join(work.root.Name(), archiveTempName))
 	})
+}
+
+func (s *Service) writeArchive(ctx context.Context, snap FixedSnapshot, work *workspace, appVersion string,
+	envelope Envelope, password string, publishRecord uint64) (Manifest, string, error) {
+	m, err := makeManifest(ctx, snap, s.mode, appVersion, envelope)
+	if err != nil {
+		return Manifest{}, "", err
+	}
+	if _, err := m.validate(envelope); err != nil {
+		return Manifest{}, "", err
+	}
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		return Manifest{}, "", err
+	}
+	if len(manifest) > maxManifest {
+		return Manifest{}, "", ErrArchiveLimit
+	}
+	if err := checkTarBudget(len(manifest), m.Files); err != nil {
+		return Manifest{}, "", err
+	}
+	check := func(n uint64) error {
+		return s.archiveSpace(snap.work.root, work.root, spaceNeed{artifact: n, publishRecord: publishRecord})
+	}
+	if err := check(0); err != nil {
+		return Manifest{}, "", err
+	}
+	out, err := work.root.OpenFile(archiveTempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return Manifest{}, "", err
+	}
+	hash := sha256.New()
+	err = finishArchiveFile(out, func() error {
+		limited := &archiveOutput{ctx: ctx, out: io.MultiWriter(out, hash), remaining: maxUploadBytes, check: check}
+		buffered := bufio.NewWriterSize(limited, 1<<20)
+		if err := s.encodeArchive(ctx, buffered, envelope, password, func(tw *tar.Writer) error {
+			return writeTarContents(ctx, tw, snap.work.root, manifest, m.Files)
+		}); err != nil {
+			return err
+		}
+		return buffered.Flush()
+	}, func() error { return errors.Join(ctx.Err(), check(0)) })
+	return m, fmt.Sprintf("%x", hash.Sum(nil)), err
 }
 
 type syncFile interface {

@@ -1,6 +1,6 @@
 # ExportRelated1.md — 整站备份、恢复与 R31-01 跟踪
 
-> **当前状态**　2026-12-04，Build44 Step 0～10 已完成本地验收，包含 Setup 持久切换、回滚、原账号重新登录和后台接管。带反代前缀的 OIDC-only 恢复及接管前批量审批已补充复验，R31-01 保持开放。[Design9.md](Design9.md) · [Build44 复验](Build44.md#613-step-910-复核修正2026-12-04)
+> **当前状态**　2026-12-04，Build44 Step 0～11 已完成本地验收，涵盖 Setup 持久切换与接管、手动备份私有发布、历史索引及浏览器原生下载。R31-01 保持开放。[Design9.md](Design9.md) · [Build44 Step 11 验收](Build44.md#614-step-11-执行记录2026-12-04)
 > **关联记录**　[AGENTS.md](AGENTS.md)、[TODOLIST.md](TODOLIST.md)、[Design5.md](docs/reports/Design/Design5.md)、[Build43.md](Build43.md)、[Issue17.md](docs/reports/Issue/Issue17.md)。
 
 ---
@@ -48,3 +48,4 @@
 | v1.7 | 2026-12-02 | 同步 Build44 Step 0～2 的工程状态及验收入口。 |
 | v1.8 | 2026-12-04 | 同步 Build44 Step 0～9 的本地状态及接管验收入口。 |
 | v1.9 | 2026-12-04 | 同步 Build44 Step 10 的本地状态及恢复后登录、接管审批复验入口。 |
+| v1.10 | 2026-12-04 | 同步 Build44 Step 11 的本地状态及私有备份交付验收入口。 |

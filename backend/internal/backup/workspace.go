@@ -190,7 +190,10 @@ func newWorkspace(parent *os.Root) (*workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := "job-" + id.String()
+	return createWorkspace(parent, "job-"+id.String())
+}
+
+func createWorkspace(parent *os.Root, name string) (*workspace, error) {
 	if err := parent.Mkdir(name, 0o700); err != nil {
 		return nil, err
 	}
@@ -203,6 +206,14 @@ func newWorkspace(parent *os.Root) (*workspace, error) {
 		return nil, errors.Join(err, root.Close(), parent.Remove(name))
 	}
 	return &workspace{parent: parent, root: root, name: name, info: info}, nil
+}
+
+func syncBackupDirectory(root *os.Root) error {
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 // remove 只清理本作业目录；已发布产物和其他作业的目录均在其作用范围外。

@@ -82,6 +82,7 @@ type Server struct {
 	mailResultLog   *mail.ResultLog            // R32-03：终态结果旁路 writer 与持久化查询
 	providerTraffic *providertraffic.Collector // Build41 Step 4：正常服务的采集生命周期
 	backups         *backup.Service
+	backupJobs      *backup.Jobs
 	restoreWindow   *restore.Window
 	// 后续 Step 的 Handler 经构造函数追加注入（setup/oidc...）
 }
@@ -100,6 +101,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		return nil, err
 	}
 	backupSvc := backup.NewService(st, dataDir, mode, lg)
+	backupJobs := backup.NewJobs(backupSvc, "")
 	window := restore.NewWindow(st, backupSvc, dataDir, mode, lg)
 	restoreHandler := &setupRestoreHandler{window: window, trust: trust}
 	for _, opt := range opts {
@@ -108,7 +110,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), restoreNoStore(), backupGate(st.Admission()),
 		bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg), setupInitializationGate(window, restoreHandler))
 	s := &Server{engine: engine, cfg: cfg, store: st, mode: mode, log: lg,
-		httpSrv: newHTTPServer(":"+port, engine, cfg), restoreWindow: restoreHandler.window, backups: backupSvc}
+		httpSrv: newHTTPServer(":"+port, engine, cfg), restoreWindow: restoreHandler.window, backups: backupSvc, backupJobs: backupJobs}
 	detach := func(ctx context.Context, fn func(context.Context)) {
 		// 已提交业务的回调在原请求取消后仍应收尾。
 		bg, release, err := st.Admission().Fork(context.WithoutCancel(ctx))
@@ -529,6 +531,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		return hints
 	})
 	backupSvc.SetCredentialCheck(providerTrafficCollector.CaptureSnapshotCredentialCheck)
+	registerBackup(engine, backupJobs, authSvc, trust, mode)
 	RegisterSettingsOpsRoutes(engine, &SettingsOpsHandler{
 		clearSvc: clearSvc, exportSvc: exportSvc, backupSvc: backupSvc, setupSvc: setupSvc, limiter: limiter,
 	}, authSvc.SessionMiddleware(), auth.AdminMiddleware())
@@ -640,6 +643,11 @@ func requestLogger(lg *slog.Logger) gin.HandlerFunc {
 			if requestPath == "" {
 				requestPath = restorePath
 			}
+		} else if isBackupsPath(c.Request.URL.Path) {
+			requestPath = c.FullPath()
+			if requestPath == "" {
+				requestPath = backupsPath
+			}
 		}
 		lg.Info("http_request",
 			"method", c.Request.Method,
@@ -668,8 +676,18 @@ func panicRecovery(lg *slog.Logger) gin.HandlerFunc {
 // StartServices 按数据代次启动并拥有后台服务。停止函数等待本代后台写入收尾。
 func (s *Server) StartServices(ctx context.Context) (func() error, error) {
 	stopBackground := func() {}
+	backupCtx, stopBackupMaintenance := context.WithCancel(ctx)
+	backupMaintenanceDone := make(chan struct{})
+	go func() {
+		defer close(backupMaintenanceDone)
+		if s.backupJobs != nil {
+			s.backupJobs.Maintain(backupCtx)
+		}
+	}()
 	stop := sync.OnceValue(func() error {
+		stopBackupMaintenance()
 		done := s.StopBackups()
+		<-backupMaintenanceDone
 		stopBackground()
 		if s.providerTraffic != nil {
 			s.providerTraffic.Stop()
