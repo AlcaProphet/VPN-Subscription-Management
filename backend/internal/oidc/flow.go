@@ -30,6 +30,11 @@ type StateRecord struct {
 	RedirectURI  string // 发起授权时固定的 redirect_uri（回调换 token 必须复用）
 }
 
+type flowSettings struct {
+	cfg  *config.Service
+	mode string
+}
+
 // R31-07 流程守卫错误：停用与流程失效分别返回类型化错误，接入层据此映射状态码/回调错误码。
 var (
 	ErrOidcDisabled    = errors.New("OIDC 已停用")
@@ -41,28 +46,16 @@ const flowEpochInitial = "initial"
 
 // StartFlow 生成 state（≥128 位）、nonce 与 code_verifier（PKCE S256）→ 持久化 → 返回授权页 URL
 func (s *Service) StartFlow(ctx context.Context, intent string, bindUserID int64) (authURL, state string, err error) {
-	stateBytes := make([]byte, 32) // 256 位 ≥ 128 位要求
-	if _, err := randRead(stateBytes); err != nil {
-		return "", "", fmt.Errorf("生成 state 失败: %w", err)
-	}
-	state = base64.RawURLEncoding.EncodeToString(stateBytes)
-	verifierBytes := make([]byte, 32)
-	if _, err := randRead(verifierBytes); err != nil {
-		return "", "", fmt.Errorf("生成 code_verifier 失败: %w", err)
-	}
-	verifier := base64.RawURLEncoding.EncodeToString(verifierBytes)
-	nonceBytes := make([]byte, 32)
-	if _, err := randRead(nonceBytes); err != nil {
-		return "", "", fmt.Errorf("生成 nonce 失败: %w", err)
-	}
-	nonce := base64.RawURLEncoding.EncodeToString(nonceBytes)
-	// 在同一 BEGIN IMMEDIATE 事务内读取当前 provider/raw 参数与地址并固定到 state，
-	// 避免发起后配置/地址切换造成混用或 token 交换使用不同 redirect_uri。
-	providerType, p, redirectURI, err := s.saveState(ctx, state, verifier, nonce, intent, bindUserID)
+	rec, err := NewAuthorizationState()
 	if err != nil {
 		return "", "", err
 	}
-	challenge := pkceChallenge(verifier)
+	// 在同一 BEGIN IMMEDIATE 事务内读取当前 provider/raw 参数与地址并固定到 state，
+	// 避免发起后配置/地址切换造成混用或 token 交换使用不同 redirect_uri。
+	providerType, p, redirectURI, err := s.saveState(ctx, rec.State, rec.CodeVerifier, rec.Nonce, intent, bindUserID)
+	if err != nil {
+		return "", "", err
+	}
 	disc, err := s.fetchDiscoveryForProvider(ctx, providerType, p)
 	if err != nil {
 		return "", "", err
@@ -73,17 +66,35 @@ func (s *Service) StartFlow(ctx context.Context, intent string, bindUserID int64
 			return "", "", fmt.Errorf("授权端点地址校验失败: %w", err)
 		}
 	}
+	rec.RedirectURI = redirectURI
+	return authorizationURL(disc, p, rec), rec.State, nil
+}
+
+// NewAuthorizationState 生成授权流程所需的三个独立随机值。
+func NewAuthorizationState() (StateRecord, error) {
+	var rec StateRecord
+	for _, value := range []*string{&rec.State, &rec.CodeVerifier, &rec.Nonce} {
+		var secret [32]byte
+		if _, err := randRead(secret[:]); err != nil {
+			return StateRecord{}, fmt.Errorf("生成 OIDC 授权状态失败: %w", err)
+		}
+		*value = base64.RawURLEncoding.EncodeToString(secret[:])
+	}
+	return rec, nil
+}
+
+func authorizationURL(disc *Discovery, p *Params, rec StateRecord) string {
 	q := url.Values{
 		"response_type":         {"code"},
 		"client_id":             {p.ClientID},
-		"redirect_uri":          {redirectURI},
+		"redirect_uri":          {rec.RedirectURI},
 		"scope":                 {"openid email profile"},
-		"state":                 {state},
-		"nonce":                 {nonce},
-		"code_challenge":        {challenge},
+		"state":                 {rec.State},
+		"nonce":                 {rec.Nonce},
+		"code_challenge":        {pkceChallenge(rec.CodeVerifier)},
 		"code_challenge_method": {"S256"},
 	}
-	return disc.AuthorizationEndpoint + "?" + q.Encode(), state, nil // endpoint 取自发现文档（带缓存）
+	return disc.AuthorizationEndpoint + "?" + q.Encode()
 }
 
 // pkceChallenge PKCE S256 challenge = BASE64URL(SHA256(verifier))
@@ -104,7 +115,7 @@ func flowConfigHash(mode, epoch, providerType, rawJSON string) string {
 }
 
 // readFlowEpochTx 事务内读取流程代际；未写入时返回固定初始值。
-func (s *Service) readFlowEpochTx(ctx context.Context, tx *sql.Tx) (string, error) {
+func (s flowSettings) readFlowEpochTx(ctx context.Context, tx *sql.Tx) (string, error) {
 	epoch, err := s.cfg.GetTx(ctx, tx, config.KeyOidcFlowEpoch)
 	if err != nil {
 		return "", fmt.Errorf("读取 OIDC 流程代际失败: %w", err)
@@ -139,7 +150,7 @@ func (s *Service) currentFlowHashTx(ctx context.Context, tx *sql.Tx) (string, er
 }
 
 // assertOidcEnabledTx 事务内校验 OIDC 处于启用状态；停用/未知一律返回 ErrOidcDisabled。
-func (s *Service) assertOidcEnabledTx(ctx context.Context, tx *sql.Tx) error {
+func (s flowSettings) assertOidcEnabledTx(ctx context.Context, tx *sql.Tx) error {
 	configured, err := s.cfg.GetTx(ctx, tx, KeyConfigured)
 	if err != nil {
 		return fmt.Errorf("读取 OIDC 启用状态失败: %w", err)
@@ -191,7 +202,7 @@ func (s *Service) currentFlowHash(ctx context.Context) (string, error) {
 
 // parseParamsWithTx 在事务内复用统一分类器解析参数；损坏与签名密钥故障在网络请求前拒绝，
 // missing_secret 保持 public client/PKCE 的现有语义（允许进入授权，但 Secret 为空）。
-func (s *Service) parseParamsWithTx(ctx context.Context, tx *sql.Tx, providerType, rawJSON string) (*Params, error) {
+func (s flowSettings) parseParamsWithTx(ctx context.Context, tx *sql.Tx, providerType, rawJSON string) (*Params, error) {
 	insp, err := s.inspectParamsTx(ctx, tx, providerType, rawJSON)
 	if err != nil {
 		if errors.Is(err, config.ErrSigningKeyUnavailable) {
@@ -380,9 +391,7 @@ type Identity struct {
 	RawClaims     string // JSON 快照（待审批用户存 oidc_claims 列）
 }
 
-// Exchange 用 code + code_verifier 换 token，解析 id_token/userinfo 提取身份（含 role/group claims）
-// 实现说明：真实提供商场景需验签 id_token（jwks）；为保持本 Build 可自测，mock 提供商走本地解析。
-// 真实解析：POST token_endpoint 换 token → 解析 id_token（JWT payload 提取 subject/email/email_verified/username）。
+// Exchange 按正式登录的固定配置交换授权码，验签并提取身份。
 func (s *Service) Exchange(ctx context.Context, rec *StateRecord, code string) (*Identity, error) {
 	// R31-06：Production 不解析 mock 身份；旧库配置与进行中的旧 state 在此再次拒绝。
 	if err := s.rejectMockInProduction(rec.ProviderType); err != nil {
@@ -406,6 +415,10 @@ func (s *Service) Exchange(ctx context.Context, rec *StateRecord, code string) (
 	if err != nil {
 		return nil, err
 	}
+	return s.exchangeReal(ctx, rec, p, disc, redirectURI, code)
+}
+
+func (s *Protocol) exchangeReal(ctx context.Context, rec *StateRecord, p *Params, disc *Discovery, redirectURI, code string) (*Identity, error) {
 	if err := validateOIDCURL(disc.TokenEndpoint); err != nil {
 		return nil, fmt.Errorf("token 端点地址校验失败: %w", err)
 	}

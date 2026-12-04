@@ -16,6 +16,12 @@ type ResolveResult struct {
 	FlowHash string     `json:"-"` // R31-07：本次登录固定的流程指纹（仅供同进程接入层签发直连会话）
 }
 
+// IsRestoreAdminTx 只按原 subject 绑定确认活跃管理员，不使用邮箱、声明角色或任何用户写入。
+func IsRestoreAdminTx(ctx context.Context, tx *sql.Tx, users *user.Service, subject string) (bool, error) {
+	u, err := users.GetBySubjectTx(ctx, tx, subject)
+	return err == nil && u != nil && u.Role == "admin" && u.Status == "active", err
+}
+
 // ResolveLogin 兼容入口：以调用时刻的当前流程为边界执行查建。
 // 生产 OIDC 回调必须使用 ResolveLoginForFlow，把发起授权时固定的流程指纹传进来。
 func (s *Service) ResolveLogin(ctx context.Context, id *Identity) (*ResolveResult, error) {

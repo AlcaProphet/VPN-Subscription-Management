@@ -1,6 +1,6 @@
 # Build44.md — 整站备份、定时备份与 Setup 恢复
 
-> **文档状态**　2026-12-03，v1.9。Step 0～7 已完成本地验收。部署者可在空白 Production 目标开启恢复窗口，浏览器使用一次性操作码兑换同一操作的持久授权，并上传备份、修正候选地址和查询状态。下一步为 OIDC-only 管理员候选登录与提交证明。本文以 Design9 v1.9 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
+> **文档状态**　2026-12-04，v1.11。Step 0～8 已完成本地验收。空白 Production 目标可授权、上传、修正候选地址，并在只有 OIDC 登录路径时生成原管理员的一次性提交证明。下一步为后台任务接管与联动写入门禁。本文以 Design9 v1.10 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
 >
 > **编写基线**　`beta` / `89c6a17`（本地标签 `v4.1.8-beta.1`），嵌入迁移至 `0004`。Design9 在 `8089edf` 记录的测试及 Build43 Step 6 的旧版升级和备份属于历史基线。开始施工时重新记录提交、迁移序列和镜像摘要。[Design9 基线](Design9.md#63-当前代码基线验证) · [Build43 Step 6](Build43.md#step-6-验收记录2026-12-01) · [当前迁移末尾](backend/migrations/0004_provider_traffic_usage.sql)
 >
@@ -20,7 +20,7 @@
 | 5 | 不可信 SQLite 预检、领域合同与前向迁移 | §4.2、§7 | ☑ 本地验收通过，见 §6.7 |
 | 6 | 候选数据、会话签名上下文与地址 | §2、§4.2、§5 | ☑ 本地验收通过，见 §6.8 |
 | 7 | 部署者恢复窗口、空库门槛与持久授权 | §4.1 | ☑ 本地验收通过，见 §6.9 |
-| 8 | OIDC-only 候选登录与一次性提交证明 | §4.2、§5 | ☐ 未开始 |
+| 8 | OIDC-only 候选登录与一次性提交证明 | §4.2、§5 | ☑ 本地验收通过，见 §6.10 |
 | 9 | 后台任务接管与远端联动写入门禁 | §5、§8.4 | ☐ 未开始 |
 | 10 | 同卷持久提交、回滚与服务生命周期 | §4.3、§8.4 | ☐ 未开始 |
 | 11 | 产物发布、历史索引和原生下载 | §3、§8.2、§8.3 | ☐ 未开始 |
@@ -85,7 +85,7 @@ node scripts/check-md-links.mjs Build44.md
 | `GET /api/admin/settings/backups/schedule`，`PUT /api/admin/settings/backups/schedule`，`POST /api/admin/settings/backups/schedule/preview` | 读取／修改计划、执行预览，读取只回 `password_configured`。同时提供最近执行、跳过或失败及目录可用性。 |
 | `GET /api/setup/restore/availability`，`POST /api/setup/restore/authorize` | 提供一般 Setup 可用性。操作码原子兑换后，才有操作级状态和当前上传上限。 |
 | `GET /api/setup/restore/status`，`POST /api/setup/restore/upload`，`PUT /api/setup/restore/address`，`POST /api/setup/restore/cancel` | 仅对应操作可访问。上传独立流式限额，状态可跨重启查询。同一操作可按状态重试上传、修正地址或取消。 |
-| `POST /api/setup/restore/oidc/start`，同源允许的 OIDC 回调入口，`POST /api/setup/restore/commit` | 按状态启动验证、返回限时提交证明或受理持久切换。OIDC 提供方回调面须匹配实际登记的完整 URI。 |
+| `POST /api/setup/restore/oidc/start`，`GET /api/auth/oidc/callback`，`POST /api/setup/restore/commit` | 启动返回 `authorization_url`，回调在服务端记录短期提交证明后以 303 返回原 HTTPS 入口的 Setup，结果由受保护的状态接口读取。持久切换由 Step 10 受理。外部回调 URI 可包含受信反代前缀，须与身份提供方完整登记值一致。 |
 | `GET /api/admin/settings/recovery/takeover`，`POST /api/admin/settings/recovery/takeover` | 恢复后管理员查看接管状态，并确认旧任务停用后启用；重试同一已提交接管返回当前结果。 |
 
 | 失败类别 | 服务与界面合同 |
@@ -674,6 +674,21 @@ macOS 独立进程在 229 字节的 socket 路径下通过 `/health` 和本地�
 
 Go 1.26.11 下复跑编译、`go vet`、后端全量测试、`errgate` 和 Step 7 八个相关包的竞态测试均通过。前端 503 项测试及生产构建通过，仍有既有的 Vite 分块大小提示。差异、Go 格式和 Markdown 链接检查通过。
 
+### 6.10 Step 8 执行记录（2026-12-04）
+
+从干净的 `beta` / `50f8cc7607eadb22671d279c4a4718800315dd80` 开始，迁移链为 `0001–0005`。以 Step 7 的 Linux ARM64 镜像 `sha256:e27a7374110d8342ae3ee9fa651f01b13fcdfd028f5b0dfa9f1fba382c665862` 为运行时基线，替换本步的静态二进制后，隔离测试镜像 ID 为 `sha256:eba0ae22910f9edaf0dbeea9e90075271119bb14bf88321176024806e76eaaec`。Compose 项目 `b44s8-tnidykzi` 使用独立的源／目标数据卷和隔离 HTTPS IdP。测试脚本、构建日志和脱敏结果位于 `~/Library/Caches/vpn-sub-build44/step8-50f8cc7.tNiDyKzi/`，测试容器及卷已回收。
+
+| 用例 | 核验结果 |
+| --- | --- |
+| B44-8A · HTTPS 入口与地址 | 核对同主机、沿用旧主机、跨域推导、独立回调和可信代理剥前缀。跨入口须为同一操作重新兑换授权。拒绝错误 Origin、主机、前缀和缺少浏览器 Cookie 的回调。候选 Cookie 为 host-only、Secure、HttpOnly、SameSite=Lax，作用域为实际外部回调路径。 |
+| B44-8B · 提供方协议和原账号 | 替身执行 HTTPS discovery、授权、PKCE S256 校验、Token 交换和 RS256/JWKS 验签。原活跃管理员可通过。提供方拒绝、错误 issuer／audience／nonce、普通成员、待审批、禁用、未绑定和仅邮箱一致均无法取得证明。Production 拒绝含 mock 配置键的备份。 |
+| B44-8C · 隔离、期限和重试 | 并发相同回调只受理一次，拒绝跨候选及跨操作重放。state 与证明分别在 10 分钟和 5 分钟到期，并受窗口期限约束。重启可继续回调或查询证明，修正地址、更新配置、重新授权和替换候选均使旧状态失效。候选数据库在成功及失败验证前后逐字节一致。恢复响应和服务访问日志中未发现测试凭据、回调授权码或提供方错误详情。 |
+| B44-8D · 提交准入 | 无有效证明时拒绝 OIDC-only 候选。提交重新核对空目标和候选修订。定向测试持久写入 `switching` 并在同一记录清除证明，重复提交无法再次受理。现阶段 HTTP 已验证候选仍返回切换尚不可用，由 Step 10 接入实际持久切换。 |
+
+[候选回调与证明](backend/internal/restore/candidate_oidc.go) · [OIDC 协议复用](backend/internal/oidc/restore.go) · [恢复 HTTP 接入](backend/internal/server/setup_restore_oidc.go) · [状态与提交测试](backend/internal/restore/candidate_oidc_test.go)
+
+Go 1.26.11 下通过 `go build ./...`、`go vet ./...`、后端全量测试、`errgate`，以及恢复、OIDC、认证、服务端与配置五个包的竞态测试。前端 53 个测试文件共 503 项通过，生产构建仍有既有的 Vite 分块大小提示。Go 格式、差异及 Markdown 链接检查通过。真实外部提供方的人工验收由 Step 16 跟踪。
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-12-02 | 根据 Design9 v1.4、ExportRelated1 v1.6 和 Build28、Build31、Build43 的执行结构建立 Step 0–16、实施合同和联合验收矩阵。 |
@@ -687,3 +702,4 @@ Go 1.26.11 下复跑编译、`go vet`、后端全量测试、`errgate` 和 Step 
 | v1.8 | 2026-12-03 | 记录 Step 6 的候选准备、会话代次、地址修正与分发回归验收。 |
 | v1.9 | 2026-12-03 | 冻结 Step 7 的部署者命令和 Setup HTTP 契约，记录空目标、并发授权、传输和重启验收。 |
 | v1.10 | 2026-12-03 | 记录 Step 7 长目录启动和重开后终态查询的修复与补充验收。 |
+| v1.11 | 2026-12-04 | 冻结候选 OIDC 路由与证明合同，记录 Step 8 的协议、隔离、期限和提交准入验收。 |

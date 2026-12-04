@@ -43,7 +43,7 @@ var allowedSigningAlgs = []string{
 // verifyIDToken 使用 JWKS 验签 id_token，并校验 iss/aud/exp、nonce、azp。
 // 返回验签后的 claims 与原始 JSON 字符串，供上层提取业务字段。
 // 首次验签失败时会刷新 JWKS 缓存重试一次，以支持密钥轮换。
-func (s *Service) verifyIDToken(ctx context.Context, p *Params, disc *Discovery, rawIDToken, nonce string) (jwt.MapClaims, string, error) {
+func (s *Protocol) verifyIDToken(ctx context.Context, p *Params, disc *Discovery, rawIDToken, nonce string) (jwt.MapClaims, string, error) {
 	if disc.JWKSURI == "" {
 		return nil, "", errors.New("发现文档缺少 jwks_uri")
 	}

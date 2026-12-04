@@ -74,8 +74,11 @@ func bodyLimitMiddleware(cfg *config.Service) gin.HandlerFunc {
 
 func restoreNoStore() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if isRestorePath(c.Request.URL.Path) {
+		if isRestorePath(c.Request.URL.Path) || c.FullPath() == config.OidcCallbackPath {
 			c.Header("Cache-Control", "no-store")
+		}
+		if c.FullPath() == config.OidcCallbackPath {
+			c.Header("Referrer-Policy", "no-referrer")
 		}
 		c.Next()
 	}

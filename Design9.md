@@ -1,6 +1,6 @@
 # Design9.md — 整站备份、定时备份与 Setup 恢复
 
-> 2026-12-03，v1.9。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～5 已通过本地验收，包含固定快照、首版归档、候选文件提取、SQLite 及领域预检。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
+> 2026-12-04，v1.10。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～8 已通过本地验收，包含候选准备、部署者恢复授权及 OIDC-only 管理员验证。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
 
 ## 一、入口与用户流程
 
@@ -75,6 +75,7 @@ Step 5 以 SQLite 保存的对象类型、名称、归属及 DDL 为结构合同
 
 - Setup 的站点地址与回调选择复用当前 URL 校验。重新推导时清除独立 `callback_url`，从目标 `frontend_url` 推导。指定时使用输入地址，沿用时保持备份值。启用 OIDC 时在确认页展示真实登录入口和完整回调 URI，要求提供方登记该 URI。发起登录的浏览器地址须与最终回调匹配 Cookie 的主机及安全协议边界，尤其覆盖旧回调主机、反代前缀和 HTTPS。跨主机时须从正确的目标入口重新取得该操作授权，凭据不随跳转 URL 传递。恢复地址的改动限于上述字段。原 Token 值保留，旧链接能否继续使用由旧域名路由决定。[地址解析](backend/internal/config/oidc_url.go) · [OIDC Cookie](backend/internal/server/oidc.go#L89) · [OpenID Connect 回调登记](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest)
 - 没有可用本地管理员登录路径时，候选站点使用真实 OIDC 授权与回调流程，沿用现行登录链的提供方、令牌和出站校验。核对当前恢复操作和原有绑定，并确认匹配的是备份中原有的活跃管理员。此验证只为本次恢复生成限时、一次性的提交证明。禁止候选流程注册、按邮箱合并、重绑账号或签发正式业务会话。验证失败时可在受保护的 Setup 修正目标地址后重试或取消。修改地址或生效认证配置会使此前的验证失效。候选阶段仅允许恢复控制、登录回调及验证所需的提供方通信。提交前清理候选验证产生的短期认证数据。提交完成后按正常入口用原账号重新登录。[OIDC 用户匹配](backend/internal/oidc/resolve.go#L48) · [现有回调事务链](backend/internal/oidc/flow.go#L258)
+- 候选授权使用独立的回调 Cookie 和 10 分钟 state。签名令牌的 issuer 以归档内生效的提供方配置为边界，并按发现文档的原始值校验。同一浏览器回调经短期 Cookie 和 state 核验后只能领取一次。验证成功在私有恢复记录内保存 5 分钟证明，绑定当前操作、候选代次和认证／地址修订。浏览器经不带授权参数的跳转回到 Setup，用原操作授权读取结果。提交受理与证明核销写入同一恢复记录。[候选 OIDC 协议](backend/internal/oidc/restore.go) · [恢复回调及证明](backend/internal/restore/candidate_oidc.go) · [Build44 Step 8 验收](Build44.md#610-step-8-执行记录2026-12-04)
 - 持久化的「等待接管」状态须在恢复后的第一次启动就生效，重启后继续保持。它覆盖素材池自动与手动同步、云服务商自动与手动采集及 V.PS 续期、现有 Xray 采集和同步，以及站内定时备份。对必须联动远端的写操作，在本地事务、任务入队和外部请求之前检查接管状态并返回暂缓，界面告知接管后重试。覆盖 Xray 联动的禁用、删除、换组、审批和显式操作。已保存的快照、首页读数和订阅／规则／分享下载仍可读取。提交后保留原账号登录和既有业务邮件触发行为，源站进程遗留邮件任务不重放。Xray 的产品范围沿用 [AGENTS.md](AGENTS.md)。[禁用提交后回调](backend/internal/user/admin.go#L489) · [Xray 联动装配](backend/internal/server/server.go#L302)
 - 管理员确认后解除「等待接管」，按原采集开关、周期和现有任务逻辑恢复运行。该操作可安全重试。备份只反映快照时点，随后在旧站产生的写入不随文件同步。若 V.PS 在备份后已轮换 Refresh Token，旧备份中的凭据可能已失效，目标保留最近成功读数并按现有账号重绑流程处理。其他远程资源的连通性由目标部署核验。[流量采集与备份边界](Design8.md#五采集存储与升级)
 
@@ -210,3 +211,4 @@ npm test -- tests/settings-view.spec.ts tests/import-limit.spec.ts tests/import-
 | v1.7 | 2026-12-03 | 同步 Build44 Step 3 的快照服务、独立 SQLite 连接和业务恢复时点。 |
 | v1.8 | 2026-12-03 | 记录 Build44 Step 4 冻结的首版归档清单、tar 路径扩展和候选落盘权限。 |
 | v1.9 | 2026-12-03 | 同步 Build44 Step 5 的 SQLite 参考结构、领域预检和静态认证状态。 |
+| v1.10 | 2026-12-04 | 同步候选 OIDC 的浏览器绑定、issuer 边界和服务端一次性提交证明。 |

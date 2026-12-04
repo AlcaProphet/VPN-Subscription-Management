@@ -11,7 +11,22 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"vpn-sub/internal/backup"
+	"vpn-sub/internal/config"
 )
+
+func TestSetupRestoreOIDCCallbackDispatch(t *testing.T) {
+	srv := newTestServer(t)
+	for _, query := range []string{
+		"?state=restore.fixture&code=fixture-private-code",
+		"?state=ordinary&state=restore.fixture&code=fixture-private-code",
+	} {
+		response := doReq(t, srv, http.MethodGet, "https://restore.example.org"+config.OidcCallbackPath+query)
+		if response.Code != http.StatusUnauthorized || response.Header().Get("Cache-Control") != "no-store" ||
+			response.Header().Get("Referrer-Policy") != "no-referrer" || strings.Contains(response.Body.String(), "fixture-private-code") {
+			t.Fatalf("候选回调走错入口: %d %v %s", response.Code, response.Header(), response.Body)
+		}
+	}
+}
 
 func TestSetupRestoreExternalBinding(t *testing.T) {
 	for _, tc := range []struct {

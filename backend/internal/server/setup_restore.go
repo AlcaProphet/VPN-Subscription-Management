@@ -33,15 +33,15 @@ type setupRestoreHandler struct {
 	trust  *proxytrust.Policy
 }
 
-func registerSetupRestore(engine *gin.Engine, window *restore.Window, trust *proxytrust.Policy) {
-	h := &setupRestoreHandler{window: window, trust: trust}
+func registerSetupRestore(engine *gin.Engine, h *setupRestoreHandler) {
 	g := engine.Group(restorePath)
-	g.GET("/availability", func(c *gin.Context) { OK(c, gin.H{"available": window.Available()}) })
+	g.GET("/availability", func(c *gin.Context) { OK(c, gin.H{"available": h.window.Available()}) })
 	g.POST("/authorize", h.authorize)
 	g.GET("/status", h.status)
 	g.POST("/upload", h.upload)
 	g.PUT("/address", h.adjust)
 	g.POST("/cancel", h.cancel)
+	g.POST("/oidc/start", h.startOIDC)
 	g.POST("/commit", h.commit)
 }
 
@@ -50,8 +50,13 @@ func isRestorePath(value string) bool {
 }
 
 // 同一初始化锁覆盖鉴权后实际执行的数据写入及清空后的文件删除。
-func setupInitializationGate(window *restore.Window) gin.HandlerFunc {
+func setupInitializationGate(window *restore.Window, restoreHandler *setupRestoreHandler) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if restoreHandler != nil && isRestoreOIDCCallback(c) {
+			restoreHandler.completeOIDC(c)
+			c.Abort()
+			return
+		}
 		switch c.FullPath() {
 		case "/api/setup/quickstart", "/api/setup/oidc", "/api/setup/oidc/test", "/api/setup/import",
 			"/api/auth/register", "/api/auth/oidc/login", config.OidcCallbackPath,
@@ -224,6 +229,9 @@ func restoreFail(c *gin.Context, err error) {
 		known error
 	}{
 		{http.StatusUnauthorized, restore.ErrOperationAuth},
+		{http.StatusUnauthorized, restore.ErrOIDCState},
+		{http.StatusConflict, restore.ErrOIDCEntry},
+		{http.StatusBadRequest, restore.ErrOIDCLogin},
 		{http.StatusTooManyRequests, restore.ErrOperationRate},
 		{http.StatusConflict, restore.ErrWindowBusy},
 		{http.StatusConflict, restore.ErrOperationState},

@@ -14,6 +14,7 @@ import (
 
 	"vpn-sub/internal/backup"
 	"vpn-sub/internal/config"
+	"vpn-sub/internal/oidc"
 	"vpn-sub/internal/store"
 )
 
@@ -45,11 +46,12 @@ type Window struct {
 	active  context.CancelFunc
 	codes   attemptLimit
 	uploads attemptLimit
+	oidc    *oidc.Protocol
 }
 
 func NewWindow(st *store.Store, archives *backup.Service, dataDir, mode string, logger *slog.Logger) *Window {
 	return &Window{store: st, backups: archives, dataDir: dataDir, mode: mode, log: logger,
-		now: func() time.Time { return time.Now().UTC() }}
+		oidc: oidc.NewProtocol(), now: func() time.Time { return time.Now().UTC() }}
 }
 
 // Status 只交给持有对应操作授权的浏览器。
@@ -126,6 +128,14 @@ func (s *Window) readAndRefresh(root *os.Root, now time.Time) (windowRecord, err
 		}
 	}
 	changed := false
+	if r.OIDC != nil && !now.Before(r.OIDC.Until) {
+		r.OIDC = nil
+		changed = true
+	}
+	if r.Proof != nil && !now.Before(r.Proof.Until) {
+		r.Proof = nil
+		changed = true
+	}
 	if r.Code != "" && !now.Before(r.CodeUntil) {
 		r.Code, r.CodeUntil = "", time.Time{}
 		changed = true
@@ -159,6 +169,7 @@ func (s *Window) finish(root *os.Root, r *windowRecord, next phase, at time.Time
 	r.Closed, r.Code, r.CodeUntil = at, "", time.Time{}
 	if r.Operation != "" {
 		r.Phase, r.Candidate = next, stagedAuthentication{}
+		r.OIDC, r.Proof = nil, nil
 	}
 	if err := writeWindow(root, *r); err != nil {
 		return err
@@ -262,6 +273,7 @@ func (s *Window) command(ctx context.Context, action string) (code string, retEr
 				return ErrOperationState
 			}
 			r.Grant, r.Audience = "", ""
+			r.OIDC, r.Proof = nil, nil
 		case "close":
 			if !r.open(now) {
 				return ErrOperationState
@@ -363,6 +375,13 @@ func (s *Window) Cancel(grant, audience string) error {
 }
 
 func (s *Window) CheckCommit(ctx context.Context, grant, audience string) error {
+	return s.acceptCommit(ctx, grant, audience, func(_ *os.Root, _ windowRecord) error {
+		return ErrSwitchUnavailable
+	})
+}
+
+// acceptCommit 在初始化锁内复核候选。受理方持久化 switching 与证明核销后的同一份记录。
+func (s *Window) acceptCommit(ctx context.Context, grant, audience string, accept func(*os.Root, windowRecord) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.writeOperation(grant, audience, func(root *os.Root, r windowRecord, now time.Time) error {
@@ -379,6 +398,11 @@ func (s *Window) CheckCommit(ctx context.Context, grant, audience string) error 
 		if status.State != string(CandidateReadyToCommit) {
 			return ErrOperationState
 		}
-		return ErrSwitchUnavailable
+		acceptedAt := s.now()
+		if !r.open(acceptedAt) || r.Proof != nil && !acceptedAt.Before(r.Proof.Until) {
+			return ErrOperationState
+		}
+		r.Phase, r.OIDC, r.Proof = switching, nil, nil
+		return accept(root, r)
 	})
 }

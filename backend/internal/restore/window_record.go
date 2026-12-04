@@ -54,6 +54,8 @@ type windowRecord struct {
 	Audience  string               `json:"audience,omitempty"`
 	Failure   string               `json:"failure,omitempty"`
 	Candidate stagedAuthentication `json:"candidate,omitempty"`
+	OIDC      *oidcAttempt         `json:"oidc_attempt,omitempty"`
+	Proof     *oidcProof           `json:"oidc_proof,omitempty"`
 }
 
 func (r windowRecord) valid() bool {
@@ -63,6 +65,17 @@ func (r windowRecord) valid() bool {
 	if (r.Code == "") != r.CodeUntil.IsZero() || r.Code != "" && !validDigest(r.Code) ||
 		(r.Grant == "") != (r.Audience == "") || r.Grant != "" && !validDigest(r.Grant) {
 		return false
+	}
+	if r.OIDC != nil || r.Proof != nil {
+		if r.Phase != prepared || r.Candidate.Local || !r.Candidate.OIDC || r.Grant == "" || r.OIDC != nil && r.Proof != nil {
+			return false
+		}
+		if r.OIDC != nil && !r.OIDC.valid(r.Until) {
+			return false
+		}
+		if r.Proof != nil && (!r.Proof.valid() || r.Proof.Until.IsZero() || r.Proof.Until.After(r.Until)) {
+			return false
+		}
 	}
 	if r.Operation == "" {
 		return r.Phase == "" && r.Grant == ""

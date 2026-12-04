@@ -135,6 +135,7 @@ func (s *Window) beginUpload(ctx context.Context, grant, audience, ip string, si
 			return err
 		}
 		r.Phase, r.Failure, r.Candidate = receiving, "", stagedAuthentication{}
+		r.OIDC, r.Proof = nil, nil
 		if err := writeWindow(root, r); err != nil {
 			return err
 		}
@@ -195,8 +196,11 @@ func (s *Window) Adjust(ctx context.Context, grant, audience string, change conf
 			return err
 		}
 		defer func() { retErr = errors.Join(retErr, p.Close()) }()
-		_, err = p.AdjustAddresses(ctx, change)
-		return err
+		if _, err := p.AdjustAddresses(ctx, change); err != nil {
+			return err
+		}
+		r.OIDC, r.Proof, r.Failure = nil, nil, ""
+		return writeWindow(root, r)
 	})
 }
 
@@ -214,28 +218,60 @@ func openPrepared(root *os.Root, r windowRecord) (_ *PreparedCandidate, retErr e
 		auth: candidateAuthentication{Authentication: Authentication{Local: r.Candidate.Local}, oidcReady: r.Candidate.OIDC}}, nil
 }
 
-func (s *Window) preparedStatus(ctx context.Context, root *os.Root, r windowRecord) (_ Status, retErr error) {
+func (s *Window) readPrepared(ctx context.Context, root *os.Root, r windowRecord,
+	read func(context.Context, *store.Store, *sql.Tx, *config.Service) error,
+) (retErr error) {
 	p, err := openPrepared(root, r)
 	if err != nil {
-		return Status{}, err
+		return err
 	}
 	defer func() { retErr = errors.Join(retErr, p.Close()) }()
-	result := Status{ID: r.Operation, State: string(p.readyState())}
-	err = store.ReadCandidateSQLite(ctx, filepath.Join(p.Root().Name(), "app.db"), func(ctx context.Context, st *store.Store) error {
+	return store.ReadCandidateSQLite(ctx, filepath.Join(p.Root().Name(), "app.db"), func(ctx context.Context, st *store.Store) error {
 		cfg := config.NewService(st, s.log)
 		return st.TxImmediate(ctx, func(tx *sql.Tx) error {
-			revision, err := cfg.GetTx(ctx, tx, config.KeyRestoreAuthRevision)
-			if err != nil || !validID(revision) {
-				return backup.ErrCandidateStorage
-			}
-			addresses, err := cfg.GetRestoreAddressesTx(ctx, tx, p.auth.oidcReady)
-			result.Addresses = &addresses
-			if errors.Is(err, config.ErrRestoreAddresses) {
-				result.State = string(CandidateNeedsAddress)
+			return read(ctx, st, tx, cfg)
+		})
+	})
+}
+
+func readAuthRevision(ctx context.Context, tx *sql.Tx, cfg *config.Service) (string, error) {
+	revision, err := cfg.GetTx(ctx, tx, config.KeyRestoreAuthRevision)
+	if err != nil || !validID(revision) {
+		return "", backup.ErrCandidateStorage
+	}
+	return revision, nil
+}
+
+func (s *Window) preparedStatus(ctx context.Context, root *os.Root, r windowRecord) (Status, error) {
+	result := Status{ID: r.Operation, State: string(CandidateNeedsOIDC), Error: r.Failure}
+	err := s.readPrepared(ctx, root, r, func(ctx context.Context, _ *store.Store, tx *sql.Tx, cfg *config.Service) error {
+		if _, err := readAuthRevision(ctx, tx, cfg); err != nil {
+			return err
+		}
+		addresses, err := cfg.GetRestoreAddressesTx(ctx, tx, r.Candidate.OIDC)
+		result.Addresses = &addresses
+		if errors.Is(err, config.ErrRestoreAddresses) || err == nil && !r.Candidate.Local && oidcAudience(addresses.LoginBaseURL) == "" {
+			result.State = string(CandidateNeedsAddress)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if r.Candidate.Local {
+			result.State = string(CandidateReadyToCommit)
+		} else if r.Proof != nil {
+			current, err := readOIDCCandidate(ctx, tx, cfg, r)
+			if errors.Is(err, ErrOIDCLogin) || errors.Is(err, ErrOIDCEntry) {
 				return nil
 			}
-			return err
-		})
+			if err != nil {
+				return err
+			}
+			if current.oidcRevision == r.Proof.oidcRevision {
+				result.State = string(CandidateReadyToCommit)
+			}
+		}
+		return nil
 	})
 	return result, err
 }

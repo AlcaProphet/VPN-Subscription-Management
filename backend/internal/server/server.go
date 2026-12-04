@@ -95,8 +95,9 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	}
 	backupSvc := backup.NewService(st, dataDir, mode, lg)
 	window := restore.NewWindow(st, backupSvc, dataDir, mode, lg)
+	restoreHandler := &setupRestoreHandler{window: window, trust: trust}
 	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), restoreNoStore(), backupGate(st.Admission()),
-		bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg), setupInitializationGate(window))
+		bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg), setupInitializationGate(window, restoreHandler))
 	s := &Server{engine: engine, cfg: cfg, store: st, mode: mode, log: lg,
 		httpSrv: newHTTPServer(":"+port, engine, cfg), restoreWindow: window, backups: backupSvc}
 	detach := func(ctx context.Context, fn func(context.Context)) {
@@ -125,7 +126,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	RegisterAuthRoutes(engine, &AuthHandler{authSvc: authSvc, userSvc: users, cfg: cfg, resetSvc: resetSvc}, limiter, captchaSvc)
 	// Setup 路由（本 Build Step 5/6）；mode 使用启动值，Production 下拒绝 mock。
 	RegisterSetupRoutes(engine, &SetupHandler{setupSvc: setupSvc, oidcSvc: oidcSvc, mode: mode})
-	registerSetupRestore(engine, window, trust)
+	registerSetupRestore(engine, restoreHandler)
 	// OIDC 路由（本 Build Step 6）
 	RegisterOidcRoutes(engine, &OidcHandler{oidcSvc: oidcSvc, authSvc: authSvc, setupSvc: setupSvc, cfg: cfg, trust: trust}, authSvc.SessionMiddleware(), limiter)
 	// 版本组件 + 订阅池路由（Build2 Step 2；会话 + 管理员双中间件）
@@ -534,7 +535,7 @@ func NewEmergency(st *store.Store, cfg *config.Service, emSvc *emergency.Service
 	}
 	window := restore.NewWindow(st, nil, dataDir, mode, lg)
 	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), restoreNoStore(), bodyLimitMiddleware(cfg),
-		loggerContextMiddleware(lg), debugContextMiddleware(cfg), emergencyGate(), setupInitializationGate(window))
+		loggerContextMiddleware(lg), debugContextMiddleware(cfg), emergencyGate(), setupInitializationGate(window, nil))
 	s := &Server{engine: engine, cfg: cfg, store: st, mode: mode, log: lg,
 		httpSrv: newHTTPServer(":"+port, engine, cfg)}
 	// /health 应急模式返回 503（docker compose 仅状态展示，不触发重启）
@@ -598,7 +599,9 @@ func requestLogger(lg *slog.Logger) gin.HandlerFunc {
 		start := time.Now()
 		c.Next()
 		requestPath := c.Request.URL.RequestURI()
-		if isRestorePath(c.Request.URL.Path) {
+		if c.FullPath() == config.OidcCallbackPath {
+			requestPath = config.OidcCallbackPath
+		} else if isRestorePath(c.Request.URL.Path) {
 			requestPath = c.FullPath()
 			if requestPath == "" {
 				requestPath = restorePath

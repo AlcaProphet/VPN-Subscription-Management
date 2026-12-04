@@ -55,11 +55,15 @@ type Discovery struct {
 // Service OIDC 服务
 type Service struct {
 	store   *store.Store
-	cfg     *config.Service
 	authSvc *auth.Service
 	users   *user.Service
-	mode    string // APP_MODE：模拟 OIDC 仅 dev 可用
 	log     *slog.Logger
+	flowSettings
+	*Protocol
+}
+
+// Protocol 仅提供与身份提供方的通信，不持有应用数据库或会话服务。
+type Protocol struct {
 	httpCli *http.Client
 
 	mu        sync.Mutex
@@ -70,6 +74,11 @@ type Service struct {
 }
 
 func NewService(st *store.Store, cfg *config.Service, authSvc *auth.Service, users *user.Service, mode string, lg *slog.Logger) *Service {
+	return &Service{store: st, authSvc: authSvc, users: users, log: lg,
+		flowSettings: flowSettings{cfg: cfg, mode: mode}, Protocol: NewProtocol()}
+}
+
+func NewProtocol() *Protocol {
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
 	// 代理策略：D-F06-2 已确认保留 ProxyFromEnvironment；经代理时 DialContext 只能看到代理地址，
 	// 目标 DNS/公网 IP 校验不生效，代理可信作为部署边界。需要直连校验时由部署层配置 NO_PROXY。
@@ -100,8 +109,7 @@ func NewService(st *store.Store, cfg *config.Service, authSvc *auth.Service, use
 		},
 		TLSHandshakeTimeout: 5 * time.Second,
 	}
-	return &Service{
-		store: st, cfg: cfg, authSvc: authSvc, users: users, mode: mode, log: lg,
+	return &Protocol{
 		httpCli: &http.Client{
 			Timeout:   10 * time.Second,
 			Transport: transport,
@@ -119,7 +127,7 @@ func NewService(st *store.Store, cfg *config.Service, authSvc *auth.Service, use
 
 // rejectMockInProduction R31-06：模拟 OIDC 仅 Dev 可用；运行模式取构造时的启动 mode，
 // 不读取可被配置导入覆盖的 system_config.app_mode。
-func (s *Service) rejectMockInProduction(providerType string) error {
+func (s flowSettings) rejectMockInProduction(providerType string) error {
 	if providerType == "mock" && s.mode != "dev" {
 		return fmt.Errorf("%w: 生产模式不支持模拟 OIDC 提供商", config.ErrMockModeRestricted)
 	}
@@ -272,7 +280,7 @@ func (s *Service) inspectParams(ctx context.Context, providerType string) (*para
 }
 
 // inspectParamsTx 在调用方事务内读取 raw 与签名密钥后完成一次结构化检查。
-func (s *Service) inspectParamsTx(ctx context.Context, tx *sql.Tx, providerType, raw string) (*paramInspection, error) {
+func (s flowSettings) inspectParamsTx(ctx context.Context, tx *sql.Tx, providerType, raw string) (*paramInspection, error) {
 	var key []byte
 	var keyErr error
 	if providerType != "mock" && strings.TrimSpace(raw) != "" {
@@ -507,7 +515,7 @@ func (s *Service) fetchDiscovery(ctx context.Context, p *Params) (*Discovery, er
 }
 
 // fetchDiscoveryForProvider 按显式 provider 获取发现文档；mock 不依赖真实网络。
-func (s *Service) fetchDiscoveryForProvider(ctx context.Context, providerType string, p *Params) (*Discovery, error) {
+func (s *Protocol) fetchDiscoveryForProvider(ctx context.Context, providerType string, p *Params) (*Discovery, error) {
 	// 模拟模式：不依赖真实提供商
 	if providerType == "mock" {
 		return &Discovery{AuthorizationEndpoint: "mock://authorize", TokenEndpoint: "mock://token"}, nil
@@ -558,7 +566,7 @@ func (s *Service) fetchDiscoveryForProvider(ctx context.Context, providerType st
 }
 
 // ClearDiscCache 清空发现文档与 JWKS 缓存（配置变更后调用）
-func (s *Service) ClearDiscCache() {
+func (s *Protocol) ClearDiscCache() {
 	s.mu.Lock()
 	s.discCache = map[string]*Discovery{}
 	s.mu.Unlock()
@@ -568,7 +576,7 @@ func (s *Service) ClearDiscCache() {
 }
 
 // getJWKS 获取并缓存 OIDC 提供商 JWKS；使用当前 httpCli 以沿用 SSRF/代理策略。
-func (s *Service) getJWKS(ctx context.Context, jwksURI string) (*jwkSet, error) {
+func (s *Protocol) getJWKS(ctx context.Context, jwksURI string) (*jwkSet, error) {
 	if err := validateOIDCURL(jwksURI); err != nil {
 		return nil, fmt.Errorf("JWKS 地址校验失败: %w", err)
 	}
@@ -607,7 +615,7 @@ func (s *Service) getJWKS(ctx context.Context, jwksURI string) (*jwkSet, error) 
 
 // doCredentialRequest 执行携带 Client Secret 的 token 请求，禁止任何重定向。
 // Go 对 307/308 会保留 method 与 body；沿用通用 HTTPS 重定向策略可能把 Secret 重放到其他主机。
-func (s *Service) doCredentialRequest(req *http.Request) (*http.Response, error) {
+func (s *Protocol) doCredentialRequest(req *http.Request) (*http.Response, error) {
 	if err := validateOIDCURL(req.URL.String()); err != nil {
 		return nil, err
 	}
@@ -622,7 +630,7 @@ func (s *Service) doCredentialRequest(req *http.Request) (*http.Response, error)
 }
 
 // refreshJWKS 删除指定 JWKS 缓存，下次 getJWKS 会重新拉取（用于密钥轮换后的重试）。
-func (s *Service) refreshJWKS(jwksURI string) {
+func (s *Protocol) refreshJWKS(jwksURI string) {
 	s.jwksMu.Lock()
 	delete(s.jwksCache, jwksURI)
 	s.jwksMu.Unlock()
