@@ -1,6 +1,6 @@
 # Build44.md — 整站备份、定时备份与 Setup 恢复
 
-> **文档状态**　2026-12-04，v1.15。Step 0～11 已完成本地验收。手动备份、私有索引、重启恢复及浏览器原生下载已通过隔离验收。下一步为定时计划、Cron、去重与保留。本文以 Design9 v1.13 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
+> **文档状态**　2026-12-04，v1.16。Step 0～12 已完成本地验收。定时计划、时区预览、跨重启去重、保留清理和恢复接管已通过隔离验收。下一步为管理端与 Setup 界面。本文以 Design9 v1.14 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
 >
 > **编写基线**　`beta` / `89c6a17`（本地标签 `v4.1.8-beta.1`），嵌入迁移至 `0004`。Design9 在 `8089edf` 记录的测试及 Build43 Step 6 的旧版升级和备份属于历史基线。开始施工时重新记录提交、迁移序列和镜像摘要。[Design9 基线](Design9.md#63-当前代码基线验证) · [Build43 Step 6](Build43.md#step-6-验收记录2026-12-01) · [当前迁移末尾](backend/migrations/0004_provider_traffic_usage.sql)
 >
@@ -24,7 +24,7 @@
 | 9 | 后台任务接管与远端联动写入门禁 | §5、§8.4 | ☑ 本地验收通过，见 §6.11、§6.13 |
 | 10 | 同卷持久提交、回滚与服务生命周期 | §4.3、§8.4 | ☑ 本地验收通过，见 §6.12、§6.13 |
 | 11 | 产物发布、历史索引和原生下载 | §3、§8.2、§8.3 | ☑ 本地验收通过，见 §6.14 |
-| 12 | 定时计划、Cron 预览、去重和保留 | §8.3 | ☐ 未开始 |
+| 12 | 定时计划、Cron 预览、去重和保留 | §8.3 | ☑ 本地验收通过，见 §6.15 |
 | 13 | 管理端整站备份与 Setup 恢复界面 | §1、§5、§8.2 | ☐ 未开始 |
 | 14 | 旧入口退役、清空／应急回归及部署说明 | §1、§7.1、§8.3 | ☐ 未开始 |
 | 15 | 工程联合验收、隔离 Docker 和浏览器端到端 | §6.2、§7.1 | ☐ 未开始 |
@@ -82,11 +82,11 @@ node scripts/check-md-links.mjs Build44.md
 | `POST /api/admin/settings/backups/jobs`，`GET /api/admin/settings/backups/jobs`，`GET /api/admin/settings/backups/jobs/:id` | Step 11 冻结。提交 `mode`、`envelope` 和加密时所需的 `password`，默认 `online`／`age-v1`。受理返回 `202` 和 `data.id`。任务进度返回 `state`、已确定的 `snapshot_at`／`resumed_at` 和可用的 `artifact_id` 或安全错误。 |
 | `GET /api/admin/settings/backups/artifacts`，`DELETE /api/admin/settings/backups/artifacts/:id` | Step 11 冻结。历史返回 `list`、`total` 及已有的 `last_published_at`，索引部分异常时附 `diagnostic`。显式删除遇活动下载返回 `409`，手动产物从发布起保留 24 小时。 |
 | `POST /api/admin/settings/backups/artifacts/:id/download-ticket`，`GET /api/admin/settings/backups/artifacts/:id/download` | Step 11 冻结。Bearer 请求在同源 HTTPS 下收到 60 秒一次性交接 Cookie，并取得 `data.download_url` 和 `data.expires_at`。下载路径含可信反代前缀和普通产物 ID。原生 GET 消费票据并重新校验会话及当前管理员角色，输出禁止缓存的附件。 |
-| `GET /api/admin/settings/backups/schedule`，`PUT /api/admin/settings/backups/schedule`，`POST /api/admin/settings/backups/schedule/preview` | 读取／修改计划、执行预览，读取只回 `password_configured`。同时提供最近执行、跳过或失败及目录可用性。 |
+| `GET /api/admin/settings/backups/schedule`，`PUT /api/admin/settings/backups/schedule`，`POST /api/admin/settings/backups/schedule/preview` | Step 12 冻结。PUT 提交 `enabled`、`cron`、`timezone`、`retention_days`、`envelope`，省略 `password` 保留旧值，非空值替换，空字符串清除。启用加密计划必须已有或同时提供有效密码。GET／PUT 返回相同的计划字段、`password_configured`、`state`、`backup_directory`，有结果时附 `last_run`，可计算时附 `next_run_at`。预览接收 `cron`、`timezone`，返回 `data.times`。 |
 | `GET /api/setup/restore/availability`，`POST /api/setup/restore/authorize` | 提供一般 Setup 可用性。操作码原子兑换后，才有操作级状态和当前上传上限。 |
 | `GET /api/setup/restore/status`，`POST /api/setup/restore/upload`，`PUT /api/setup/restore/address`，`POST /api/setup/restore/cancel` | 仅对应操作可访问。上传独立流式限额，状态可跨重启查询。同一操作可按状态重试上传、修正地址或取消。 |
 | `POST /api/setup/restore/oidc/start`，`GET /api/auth/oidc/callback`，`POST /api/setup/restore/commit` | 启动返回 `authorization_url`，回调在服务端记录短期提交证明后以 303 返回原 HTTPS 入口的 Setup。提交成功受理返回 `202` 和 `data.state=switching`。操作结果及 `business_ready` 由受保护的状态接口读取。外部回调 URI 可包含受信反代前缀，须与身份提供方完整登记值一致。 |
-| `GET /api/admin/settings/recovery/takeover`，`POST /api/admin/settings/recovery/takeover` | GET 返回 `state`、素材池时点、流量和 Xray 采集周期及私有备份目录可用性。POST 接受 `{"confirm":true}`，表示管理员确认旧任务已停用或旧站已下线，持久提交后返回 `active`。重复确认返回同一状态。业务冲突返回 `409`，其中 `data.state` 为 `pending_takeover`。 |
+| `GET /api/admin/settings/recovery/takeover`，`POST /api/admin/settings/recovery/takeover` | GET 返回 `state`、素材池时点、流量和 Xray 采集周期、原 `backup_schedule` 及私有备份目录可用性。POST 接受 `{"confirm":true}`，表示管理员确认旧任务已停用或旧站已下线，持久提交后返回 `active`。重复确认返回同一状态。业务冲突返回 `409`，其中 `data.state` 为 `pending_takeover`。 |
 
 | 失败类别 | 服务与界面合同 |
 | --- | --- |
@@ -753,6 +753,25 @@ Go 1.26.11 下编译、`go vet`、后端全量测试及 `errgate` 通过。恢�
 
 Go 1.26.11 下，编译、`go vet`、全量测试及 `errgate` 通过。最终复跑 `go test -race -p 2 -count=1 ./internal/backup ./internal/server ./internal/auth ./internal/tasks`，四包通过。前端 54 个测试文件、506 项及生产构建通过，保留既有 Vite 分块大小提示。差异与 Markdown 链接检查通过。
 
+### 6.15 Step 12 执行记录（2026-12-04）
+
+施工基线为干净的 `beta` / `b20b8199558018dc2729259eff77cf8ff9734851`，迁移链 `0001–0005`。已核对 Step 11 的 Linux ARM64 镜像 `sha256:8c3f8acfc517e13c3a305c71586f222d79b2fd842855211c53038f4b0b578707`。本步复用快照作业槽、私有索引、下载租约和恢复接管状态，在业务配置中保存计划并接入进程生命周期。管理界面由 Step 13 实施。
+
+未保存时给出关闭的计划草稿，预填 `0 3 * * *`、`UTC`、7 天及 `age-v1`。计划和密码密文通过单个事务存入 `system_config`，沿用业务签名密钥和 AES-256-GCM。恢复校验密码密文并更新计划代次，保留原计划和业务密钥。旧配置导出不携带新计划，旧配置全量导入清除计划并忽略同名输入键。运行中的定时作业使用受理时的封装、密码和保留参数，固定副本时核对站点归属。 [计划与密码](backend/internal/backup/schedule.go) · [恢复准备](backend/internal/restore/candidate.go)
+
+预览和调度共用五段 Cron 和 IANA 规则。启动、更新及接管后计算未来时点。定时作业先按计划代次、时区和本地分钟持久占领，再使用同一快照槽。任务和产物附 `scheduled_for`，作业槽占用登记为 `skipped`。每次成功发布按当次快照时间减去当次保留天数确定清理截止时间，下载租约释放后或重启时可继续已获准的清理。手动产物继续使用 `expires_at` 表达独立的 24 小时有效期。 [日历与时区](backend/internal/backup/schedule_cron.go) · [定时作业索引](backend/internal/backup/schedule_jobs.go) · [过期清理](backend/internal/backup/retention.go)
+
+| 用例 | 验收结果 |
+| --- | --- |
+| B44-12A · 计划与预览 | 管理 API 验证会话、管理员角色、禁止缓存、五段格式、IANA 时区、1–365 天及密码替换／保留／清除。容器内使用服务预览核对 `Asia/Kathmandu` 的 `+05:45` 时差，使用可控时钟复验纽约 2026-03-08 02:30 跳过、2026-11-01 01:30 仅在 `05:30Z` 执行，以及 Lord Howe 半小时切换与五年预览上限。 |
+| B44-12B · 去重和变更 | 可控时钟分别覆盖停机错过首个时点、首个时点成功后重启、首个时点作业槽占用及失败。重复提交和回拨第二个时点均无新作业。快照阶段改计划后，两份产物分别用受理时的密码实际解包，保留参数按当次记录。 |
+| B44-12C · 容量和清理 | 在 Linux ARM64 上用 384 MiB 的共享 `/data` 和独立 192 MiB 的 `/data/.backups` 实际触发容量不足，分别检查到 244,649,984 与 109,027,328 字节可用空间。两组旧产物及索引的 SHA-256 在失败和恢复后相同，释放占用后下一时点成功。定向回归模拟发布前空间不足，确认失败时保留旧产物，成功发布后回收已到期历史，活动下载可读到末尾，租约释放及重启后继续回收，手动产物仍可下载。 |
+| B44-12D · 重启、恢复与清空 | 命名卷保留定时计划、旧产物和索引，重启跨过一个实际计划分钟后没有补跑。明文和 age 文件分别通过独立目标的 Setup 授权、上传、提交和原账号登录。两个目标待接管时跨过实际计划分钟且任务列表为空，确认接管后下一分钟均成功生成 age 产物。候选测试另外核对业务密钥可解密原定时密码，源和两次恢复代次各不相同。源站经清空、Quick Start 和管理员重建后计划关闭，之前的产物及索引仍可查。 |
+
+隔离验收镜像为 `sha256:13863f554c11175f2dd4c7c3ee8ab71cccd75eebe1730140507adec54888b353`，Linux ARM64、应用 UID `10001`。使用命名业务卷、共享容量受限挂载和独立私有归档挂载。测试容器及数据卷已回收。 [可控时钟与保留测试](backend/internal/backup/schedule_test.go) · [管理接口测试](backend/internal/server/backup_schedule_test.go) · [候选恢复测试](backend/internal/restore/candidate_test.go)
+
+Go 1.26.11 下通过 `go build ./...`、`go vet ./...`、`go test -count=1 ./...`、`errgate`、`go mod verify` 及 `govulncheck -test ./...`。备份、配置、服务端、恢复、数据清空及定时任务六个包的 `-race -p 2 -count=1` 测试分批通过。前端 54 个测试文件共 506 项通过，生产构建保留既有的 Vite 分块大小提示。差异与 Markdown 链接检查通过。
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-12-02 | 根据 Design9 v1.4、ExportRelated1 v1.6 和 Build28、Build31、Build43 的执行结构建立 Step 0–16、实施合同和联合验收矩阵。 |
@@ -771,3 +790,4 @@ Go 1.26.11 下，编译、`go vet`、全量测试及 `errgate` 通过。最终�
 | v1.13 | 2026-12-04 | 冻结恢复提交及就绪状态，记录 Step 10 同卷持久切换、进程重载和崩溃回滚验收。 |
 | v1.14 | 2026-12-04 | 记录接管前混合批量审批回执及带反代前缀的恢复后正式登录复验。 |
 | v1.15 | 2026-12-04 | 冻结手动备份管理与下载接口，记录私有发布、历史索引、崩溃与容量恢复及浏览器传输验收。 |
+| v1.16 | 2026-12-04 | 冻结定时备份管理与预览接口，记录 IANA 调度、持久去重、保留清理和恢复接管的本地验收。 |

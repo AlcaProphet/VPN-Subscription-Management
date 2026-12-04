@@ -94,7 +94,7 @@ func isBackupsPath(value string) bool {
 	return value == backupsPath || strings.HasPrefix(value, backupsPath+"/")
 }
 
-func registerBackup(engine *gin.Engine, jobs *backup.Jobs, sessions *auth.Service, trust *proxytrust.Policy, mode string) {
+func registerBackup(engine *gin.Engine, jobs *backup.Jobs, schedule *backup.ScheduleService, sessions *auth.Service, trust *proxytrust.Policy, mode string) {
 	h := &backupHandler{jobs: jobs, trust: trust, tickets: downloadTickets{entries: make(map[[32]byte]downloadTicket)}}
 	checkMode := func(c *gin.Context) {
 		if mode != "prod" {
@@ -111,6 +111,7 @@ func registerBackup(engine *gin.Engine, jobs *backup.Jobs, sessions *auth.Servic
 	g.GET("/artifacts", h.history(true))
 	g.DELETE("/artifacts/:id", h.delete)
 	g.POST("/artifacts/:id/download-ticket", h.issueTicket)
+	registerBackupSchedule(g, schedule)
 	engine.GET(backupsPath+"/artifacts/:id/download", sessions.SessionMiddlewareFrom(h.takeTicket), auth.AdminMiddleware(), checkMode, h.download)
 }
 

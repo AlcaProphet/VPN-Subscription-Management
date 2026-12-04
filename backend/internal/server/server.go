@@ -83,6 +83,7 @@ type Server struct {
 	providerTraffic *providertraffic.Collector // Build41 Step 4：正常服务的采集生命周期
 	backups         *backup.Service
 	backupJobs      *backup.Jobs
+	backupSchedule  *backup.ScheduleService
 	restoreWindow   *restore.Window
 	// 后续 Step 的 Handler 经构造函数追加注入（setup/oidc...）
 }
@@ -102,6 +103,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	}
 	backupSvc := backup.NewService(st, dataDir, mode, lg)
 	backupJobs := backup.NewJobs(backupSvc, "")
+	backupSchedule := backup.NewSchedule(st, cfg, backupJobs)
 	window := restore.NewWindow(st, backupSvc, dataDir, mode, lg)
 	restoreHandler := &setupRestoreHandler{window: window, trust: trust}
 	for _, opt := range opts {
@@ -110,7 +112,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	engine.Use(requestLogger(lg), panicRecovery(lg), securityHeaders(), restoreNoStore(), backupGate(st.Admission()),
 		bodyLimitMiddleware(cfg), loggerContextMiddleware(lg), debugContextMiddleware(cfg), setupInitializationGate(window, restoreHandler))
 	s := &Server{engine: engine, cfg: cfg, store: st, mode: mode, log: lg,
-		httpSrv: newHTTPServer(":"+port, engine, cfg), restoreWindow: restoreHandler.window, backups: backupSvc, backupJobs: backupJobs}
+		httpSrv: newHTTPServer(":"+port, engine, cfg), restoreWindow: restoreHandler.window, backups: backupSvc, backupJobs: backupJobs, backupSchedule: backupSchedule}
 	detach := func(ctx context.Context, fn func(context.Context)) {
 		// 已提交业务的回调在原请求取消后仍应收尾。
 		bg, release, err := st.Admission().Fork(context.WithoutCancel(ctx))
@@ -136,7 +138,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	registerHealth(engine)
 	// 依赖装配：auth/setup/oidc/captcha/ratelimit 服务（构造注入）
 	authSvc := auth.NewService(cfg, users, lg)
-	registerTakeover(engine, takeover, backupSvc, authSvc.SessionMiddleware(), auth.AdminMiddleware())
+	registerTakeover(engine, takeover, backupSvc, backupSchedule, authSvc.SessionMiddleware(), auth.AdminMiddleware())
 	setupSvc := setup.NewService(st, cfg, lg, trust)
 	oidcSvc := oidc.NewService(st, cfg, authSvc, users, mode, lg)
 	s.oidcSvc = oidcSvc
@@ -438,6 +440,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	}, func(_ context.Context, cleared bool) {
 		var err error
 		if cleared {
+			backupSchedule.NotifyChange()
 			err = mailDispatcher.ResumeAfterClear()
 		} else {
 			err = mailDispatcher.Resume()
@@ -531,7 +534,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 		return hints
 	})
 	backupSvc.SetCredentialCheck(providerTrafficCollector.CaptureSnapshotCredentialCheck)
-	registerBackup(engine, backupJobs, authSvc, trust, mode)
+	registerBackup(engine, backupJobs, backupSchedule, authSvc, trust, mode)
 	RegisterSettingsOpsRoutes(engine, &SettingsOpsHandler{
 		clearSvc: clearSvc, exportSvc: exportSvc, backupSvc: backupSvc, setupSvc: setupSvc, limiter: limiter,
 	}, authSvc.SessionMiddleware(), auth.AdminMiddleware())
@@ -678,6 +681,13 @@ func (s *Server) StartServices(ctx context.Context) (func() error, error) {
 	stopBackground := func() {}
 	backupCtx, stopBackupMaintenance := context.WithCancel(ctx)
 	backupMaintenanceDone := make(chan struct{})
+	backupScheduleDone := make(chan struct{})
+	go func() {
+		defer close(backupScheduleDone)
+		if s.backupSchedule != nil {
+			s.backupSchedule.Run(backupCtx)
+		}
+	}()
 	go func() {
 		defer close(backupMaintenanceDone)
 		if s.backupJobs != nil {
@@ -688,6 +698,7 @@ func (s *Server) StartServices(ctx context.Context) (func() error, error) {
 		stopBackupMaintenance()
 		done := s.StopBackups()
 		<-backupMaintenanceDone
+		<-backupScheduleDone
 		stopBackground()
 		if s.providerTraffic != nil {
 			s.providerTraffic.Stop()

@@ -92,10 +92,10 @@ func (s *Service) withSnapshot(ctx context.Context, mode Mode, consume func(cont
 		return err
 	}
 	defer finish()
-	return s.runSnapshot(ctx, mode, "", func() {}, consume)
+	return s.runSnapshot(ctx, mode, "", func() {}, nil, consume)
 }
 
-func (s *Service) runSnapshot(ctx context.Context, mode Mode, workName string, snapshotting func(), consume func(context.Context, FixedSnapshot) error) (retErr error) {
+func (s *Service) runSnapshot(ctx context.Context, mode Mode, workName string, snapshotting func(), checkSnapshot func(context.Context, *sql.DB) error, consume func(context.Context, FixedSnapshot) error) (retErr error) {
 	root, err := openWorkDirectory(s.dataDir)
 	if err != nil {
 		return err
@@ -114,7 +114,7 @@ func (s *Service) runSnapshot(ctx context.Context, mode Mode, workName string, s
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, work.remove()) }()
-	snap, err := s.fix(ctx, mode, work, snapshotting)
+	snap, err := s.fix(ctx, mode, work, snapshotting, checkSnapshot)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func (s *Service) Stop() <-chan struct{} {
 	return s.done
 }
 
-func (s *Service) fix(ctx context.Context, mode Mode, work *workspace, snapshotting func()) (snap FixedSnapshot, retErr error) {
+func (s *Service) fix(ctx context.Context, mode Mode, work *workspace, snapshotting func(), checkSnapshot func(context.Context, *sql.DB) error) (snap FixedSnapshot, retErr error) {
 	resume, drain, err := s.store.Admission().Pause(mode == Maintenance)
 	if err != nil {
 		return snap, err
@@ -177,11 +177,11 @@ func (s *Service) fix(ctx context.Context, mode Mode, work *workspace, snapshott
 	snapshotting()
 	fixCtx, stop := context.WithTimeoutCause(ctx, s.fixLimit, ErrFixTimeout)
 	defer stop()
-	snap, err = s.fixFiles(fixCtx, work)
+	snap, err = s.fixFiles(fixCtx, work, checkSnapshot)
 	return snap, errors.Join(context.Cause(fixCtx), err)
 }
 
-func (s *Service) fixFiles(ctx context.Context, work *workspace) (snap FixedSnapshot, retErr error) {
+func (s *Service) fixFiles(ctx context.Context, work *workspace, checkSnapshot func(context.Context, *sql.DB) error) (snap FixedSnapshot, retErr error) {
 	var check func(context.Context, *sql.DB) (bool, error)
 	if s.captureCredentialCheck != nil {
 		check = s.captureCredentialCheck()
@@ -211,6 +211,11 @@ func (s *Service) fixFiles(ctx context.Context, work *workspace) (snap FixedSnap
 		return snap, err
 	}
 	defer func() { retErr = errors.Join(retErr, db.Close()) }()
+	if checkSnapshot != nil {
+		if err := checkSnapshot(ctx, db); err != nil {
+			return snap, err
+		}
+	}
 	if check != nil {
 		uncertain, err := check(ctx, db)
 		if err != nil {
@@ -253,7 +258,7 @@ func PublicError(err error) string {
 		return fmt.Sprintf("%s。请在面板配置中替换站点图标或恢复默认图标后重试", config.ErrSiteIconTypeMismatch)
 	}
 	for _, known := range []error{ErrBusy, ErrStopped, ErrDrainTimeout, ErrFixTimeout, ErrDatabaseLimit, ErrExpandedLimit,
-		ErrMode, ErrRotation, ErrInvalidMode, ErrArchiveLimit, ErrArchivePassword} {
+		ErrMode, ErrRotation, ErrInvalidMode, ErrArchiveLimit, ErrArchivePassword, errScheduleKey, errScheduleSnapshot} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

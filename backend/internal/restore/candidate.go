@@ -83,6 +83,9 @@ func Prepare(ctx context.Context, archive *backup.Candidate) (_ *PreparedCandida
 			if err := cfg.RenewSessionGenerationTx(ctx, tx); err != nil {
 				return err
 			}
+			if err := backup.RenewScheduleGenerationTx(ctx, tx, cfg); err != nil {
+				return err
+			}
 			if err := pool.FinishInterruptedRestoreTasksTx(ctx, tx); err != nil {
 				return err
 			}

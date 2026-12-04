@@ -32,6 +32,9 @@ func validateDomains(ctx context.Context, st *store.Store, cfg *config.Service, 
 	if _, err := cfg.Get(ctx, "smtp_password"); err != nil {
 		return domainError("SMTP 凭据", 0)
 	}
+	if err := backup.CheckBackupSchedule(ctx, cfg, key); err != nil {
+		return domainError("定时备份计划", 0)
+	}
 	if id, err := download.CheckBackupTokens(ctx, db); err != nil {
 		return domainError("下载 Token 归属", id)
 	}

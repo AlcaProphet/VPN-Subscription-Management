@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
@@ -23,6 +24,7 @@ const (
 	JobPackaging    JobState = "packaging"
 	JobReady        JobState = "ready"
 	JobFailed       JobState = "failed"
+	JobSkipped      JobState = "skipped"
 	JobInterrupted  JobState = "interrupted"
 	JobUnavailable  JobState = "unavailable"
 	JobDeleted      JobState = "deleted"
@@ -33,16 +35,17 @@ const (
 var buildVersion string
 
 type Job struct {
-	ID          string    `json:"id"`
-	State       JobState  `json:"state"`
-	Mode        Mode      `json:"mode"`
-	Envelope    Envelope  `json:"envelope"`
-	CreatedAt   time.Time `json:"created_at"`
-	SnapshotAt  time.Time `json:"snapshot_at,omitzero"`
-	ResumedAt   time.Time `json:"resumed_at,omitzero"`
-	PublishedAt time.Time `json:"published_at,omitzero"`
-	ArtifactID  string    `json:"artifact_id,omitempty"`
-	Error       string    `json:"error,omitempty"`
+	ID           string    `json:"id"`
+	State        JobState  `json:"state"`
+	Mode         Mode      `json:"mode"`
+	Envelope     Envelope  `json:"envelope"`
+	CreatedAt    time.Time `json:"created_at"`
+	ScheduledFor time.Time `json:"scheduled_for,omitzero"`
+	SnapshotAt   time.Time `json:"snapshot_at,omitzero"`
+	ResumedAt    time.Time `json:"resumed_at,omitzero"`
+	PublishedAt  time.Time `json:"published_at,omitzero"`
+	ArtifactID   string    `json:"artifact_id,omitempty"`
+	Error        string    `json:"error,omitempty"`
 }
 
 type JobRequest struct {
@@ -119,7 +122,7 @@ func (j *Jobs) Submit(req JobRequest) (Job, error) {
 		finish()
 		return Job{}, err
 	}
-	go j.run(ctx, finish, root, job, req.Password)
+	go j.run(ctx, finish, root, job, req.Password, nil)
 	return job, nil
 }
 
@@ -134,11 +137,7 @@ func (j *Jobs) accept(ctx context.Context, req JobRequest) (*os.Root, Job, error
 	if err != nil {
 		return nil, Job{}, errors.Join(ErrArtifactStorage, err, root.Close())
 	}
-	business, err := os.OpenRoot(j.backup.dataDir)
-	if err != nil {
-		return nil, Job{}, errors.Join(ErrArtifactStorage, err, root.Close())
-	}
-	if err := errors.Join(j.backup.archiveSpace(business, root, spaceNeed{publishRecord: publishReserve}), business.Close()); err != nil {
+	if err := j.checkPublishSpace(root); err != nil {
 		return nil, Job{}, errors.Join(err, root.Close())
 	}
 	job := Job{ID: id.String(), State: JobQueued, Mode: req.Mode, Envelope: req.Envelope, CreatedAt: j.now()}
@@ -151,7 +150,15 @@ func (j *Jobs) accept(ctx context.Context, req JobRequest) (*os.Root, Job, error
 	return root, job, nil
 }
 
-func (j *Jobs) run(ctx context.Context, finish func(), root *os.Root, job Job, password string) {
+func (j *Jobs) checkPublishSpace(root *os.Root) error {
+	business, err := os.OpenRoot(j.backup.dataDir)
+	if err != nil {
+		return errors.Join(ErrArtifactStorage, err)
+	}
+	return errors.Join(j.backup.archiveSpace(business, root, spaceNeed{publishRecord: publishReserve}), business.Close())
+}
+
+func (j *Jobs) run(ctx context.Context, finish func(), root *os.Root, job Job, password string, checkSnapshot func(context.Context, *sql.DB) error) {
 	defer finish()
 	defer func() {
 		if err := root.Close(); err != nil {
@@ -161,7 +168,7 @@ func (j *Jobs) run(ctx context.Context, finish func(), root *os.Root, job Job, p
 	j.progress(job.ID, JobDraining, FixedSnapshot{})
 	err := j.backup.runSnapshot(ctx, job.Mode, stageName(job.ID), func() {
 		j.progress(job.ID, JobSnapshotting, FixedSnapshot{})
-	}, func(ctx context.Context, snap FixedSnapshot) (retErr error) {
+	}, checkSnapshot, func(ctx context.Context, snap FixedSnapshot) (retErr error) {
 		j.progress(job.ID, JobPackaging, snap)
 		work, err := createWorkspace(root, stageName(job.ID))
 		if err != nil {
@@ -191,13 +198,19 @@ func (j *Jobs) fail(root *os.Root, id string, cause error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	record := j.records[id]
-	j.backup.log.Warn("备份作业或暂存清理失败", "job_id", id, "err", cause)
 	if record.Job.State == JobReady {
+		j.backup.log.Warn("已发布备份的暂存清理失败", "job_id", id, "err", cause)
 		return
 	}
 	record.Job.State, record.Job.Error = JobFailed, PublicError(cause)
 	if errors.Is(cause, context.Canceled) {
 		record.Job.State, record.Job.Error = JobInterrupted, "备份任务已中断"
+	}
+	if !record.Job.ScheduledFor.IsZero() && errors.Is(cause, ErrBusy) {
+		record.Job.State = JobSkipped
+		j.backup.log.Info("作业槽已占用，跳过本期定时备份", "job_id", id)
+	} else {
+		j.backup.log.Warn("备份作业或暂存清理失败", "job_id", id, "err", cause)
 	}
 	j.records[id] = record
 	if err := writeJobRecord(root, record); err != nil {
@@ -236,6 +249,7 @@ func (j *Jobs) sweep(ctx context.Context) {
 		}
 		return
 	}
+	j.expireScheduled(ctx, root)
 	for id, record := range j.records {
 		if ctx.Err() != nil {
 			break
@@ -245,7 +259,7 @@ func (j *Jobs) sweep(ctx context.Context) {
 		}
 		switch record.Job.State {
 		case JobReady:
-			if !j.now().Before(record.Artifact.ExpiresAt) {
+			if manualExpired(record, j.now()) {
 				if err := j.remove(root, record, JobExpired); err != nil {
 					j.warn("清理过期备份失败", id, err)
 				}
@@ -329,7 +343,7 @@ func (j *Jobs) loadIndex(ctx context.Context, root *os.Root) error {
 			record.Job.State, record.Job.Error = JobInterrupted, "服务重启，备份任务已中断"
 		}
 		j.records[id] = record
-		if record.Job.State == JobReady && j.now().Before(record.Artifact.ExpiresAt) {
+		if record.Job.State == JobReady && !manualExpired(record, j.now()) {
 			if err := verifyPublishedFile(ctx, root, *record.Artifact); err != nil {
 				j.invalid[id] = true
 				j.warn("备份产物复核失败", id, err)
@@ -418,7 +432,7 @@ func (j *Jobs) view(root *os.Root, record jobRecord) (Job, *Artifact) {
 		return job, nil
 	}
 	a := *record.Artifact
-	if !j.now().Before(a.ExpiresAt) {
+	if manualExpired(record, j.now()) {
 		job.State, job.ArtifactID = JobExpired, ""
 		return job, nil
 	}
@@ -473,7 +487,7 @@ func (j *Jobs) History(ctx context.Context) (_ History, retErr error) {
 }
 
 func (j *Jobs) Job(ctx context.Context, id string) (_ Job, retErr error) {
-	if !validJobID(id) {
+	if !validIndexID(id) {
 		return Job{}, ErrJobMissing
 	}
 	j.mu.Lock()
@@ -501,7 +515,7 @@ func (j *Jobs) remove(root *os.Root, record jobRecord, state JobState) error {
 }
 
 func (j *Jobs) Delete(ctx context.Context, id string) (retErr error) {
-	if !validJobID(id) {
+	if !validIndexID(id) {
 		return ErrArtifactMissing
 	}
 	j.mu.Lock()
@@ -532,7 +546,7 @@ func (j *Jobs) Delete(ctx context.Context, id string) (retErr error) {
 
 // OpenDownload 在同一锁内验证索引、打开文件和登记读租约。
 func (j *Jobs) OpenDownload(ctx context.Context, id string) (Artifact, *os.File, func() error, error) {
-	if !validJobID(id) {
+	if !validIndexID(id) {
 		return Artifact{}, nil, nil, ErrArtifactMissing
 	}
 	j.mu.Lock()

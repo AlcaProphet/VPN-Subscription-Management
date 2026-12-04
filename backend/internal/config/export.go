@@ -158,8 +158,8 @@ func (s *ExportService) Export(ctx context.Context, password string) ([]byte, er
 	if utf8.RuneCountInString(password) < MinExportPassword {
 		return nil, fmt.Errorf("%w: 导出密码至少 8 字符", ErrBadRequest)
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT key, value FROM system_config WHERE key NOT IN (?, ?, ?)`,
-		keySessionGeneration, KeyRestoreAuthRevision, KeyRecoveryTakeover)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT key, value FROM system_config WHERE key NOT IN (?, ?, ?, ?)`,
+		keySessionGeneration, KeyRestoreAuthRevision, KeyRecoveryTakeover, KeyBackupSchedule)
 	if err != nil {
 		return nil, fmt.Errorf("读取系统配置失败: %w", err)
 	}
@@ -373,7 +373,7 @@ func replaceImportedConfig(ctx context.Context, tx *sql.Tx, cfg map[string]strin
 	}
 	for k, v := range cfg {
 		switch k {
-		case keySessionGeneration, KeyRestoreAuthRevision, KeyRecoveryTakeover:
+		case keySessionGeneration, KeyRestoreAuthRevision, KeyRecoveryTakeover, KeyBackupSchedule:
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO system_config (key, value) VALUES (?, ?)`, k, v); err != nil {

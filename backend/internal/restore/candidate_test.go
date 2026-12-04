@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -25,6 +26,50 @@ import (
 	"vpn-sub/internal/version"
 	"vpn-sub/migrations"
 )
+
+func TestPrepareCandidatePreservesSchedulePasswordAndRenewsGeneration(t *testing.T) {
+	st, cfg, source := newRestoreSource(t, migrations.FS)
+	ctx, logger := t.Context(), slog.New(slog.DiscardHandler)
+	svc := backup.NewService(st, source, "prod", logger)
+	password := "synthetic-scheduled-secret"
+	plan := backup.SchedulePlan{Enabled: true, Cron: "30 1 * * *", Timezone: "America/New_York", RetentionDays: 7, Envelope: backup.AgeV1}
+	must(t, backup.NewSchedule(st, cfg, backup.NewJobs(svc, "")).Save(ctx, backup.ScheduleUpdate{SchedulePlan: plan, Password: &password}))
+	type storedSchedule struct {
+		backup.SchedulePlan
+		Generation string `json:"generation"`
+		Ciphertext string `json:"password_ciphertext"`
+	}
+	read := func(cfg *config.Service) storedSchedule {
+		t.Helper()
+		raw, err := cfg.Get(ctx, config.KeyBackupSchedule)
+		must(t, err)
+		var settings storedSchedule
+		must(t, json.Unmarshal([]byte(raw), &settings))
+		return settings
+	}
+	before := read(cfg)
+	seen := map[string]bool{before.Generation: true}
+	for _, envelope := range []backup.Envelope{backup.PlainGzip, backup.AgeV1} {
+		t.Run(string(envelope), func(t *testing.T) {
+			archive, _ := extractFixture(t, st, source, envelope)
+			candidate, _, err := Prepare(t.Context(), archive)
+			must(t, err)
+			target := openPreparedTestStore(t, candidate)
+			targetCfg := config.NewService(target, logger)
+			restored := read(targetCfg)
+			key, err := targetCfg.GetSigningKey(t.Context())
+			must(t, err)
+			plain, err := config.Decrypt(restored.Ciphertext, key)
+			must(t, err)
+			pending, err := store.TakeoverPending(t.Context(), target.DB())
+			must(t, err)
+			if restored.SchedulePlan != plan || restored.Ciphertext != before.Ciphertext || string(plain) != password || seen[restored.Generation] || !pending {
+				t.Fatal("候选应保留计划和业务密文，更新判重代次并等待接管")
+			}
+			seen[restored.Generation] = true
+		})
+	}
+}
 
 func TestPrepareCandidateSessionIsolation(t *testing.T) {
 	for _, name := range []string{"随机密钥一", "随机密钥二", "非文本密钥"} {

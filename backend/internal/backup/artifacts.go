@@ -32,19 +32,21 @@ var (
 )
 
 type Artifact struct {
-	ID          string    `json:"id"`
-	FileName    string    `json:"file_name"`
-	Envelope    Envelope  `json:"envelope"`
-	Size        int64     `json:"size"`
-	SnapshotAt  time.Time `json:"snapshot_at"`
-	PublishedAt time.Time `json:"published_at"`
-	ExpiresAt   time.Time `json:"expires_at"`
+	ID           string    `json:"id"`
+	FileName     string    `json:"file_name"`
+	Envelope     Envelope  `json:"envelope"`
+	Size         int64     `json:"size"`
+	SnapshotAt   time.Time `json:"snapshot_at"`
+	PublishedAt  time.Time `json:"published_at"`
+	ExpiresAt    time.Time `json:"expires_at,omitzero"`
+	ScheduledFor time.Time `json:"scheduled_for,omitzero"`
 }
 
 type jobRecord struct {
 	Version  int           `json:"version"`
 	Job      Job           `json:"job"`
 	Artifact *artifactFile `json:"artifact,omitempty"`
+	Schedule *scheduleSlot `json:"schedule,omitempty"`
 }
 
 type artifactFile struct {
@@ -72,7 +74,12 @@ func fileID(name, suffix string) (string, bool) {
 		return "", false
 	}
 	id, ok = strings.CutSuffix(id, suffix)
-	return id, ok && validJobID(id)
+	return id, ok && validIndexID(id)
+}
+
+func validIndexID(id string) bool {
+	value, err := uuid.Parse(id)
+	return err == nil && (value.Version() == 4 || value.Version() == 5) && value.String() == id
 }
 
 func readJobRecord(root *os.Root, id string) (_ jobRecord, retErr error) {
@@ -101,14 +108,21 @@ func (r jobRecord) valid(id string) bool {
 		(j.Mode != Online && j.Mode != Maintenance) || (j.Envelope != PlainGzip && j.Envelope != AgeV1) {
 		return false
 	}
+	if r.Schedule == nil {
+		if !validJobID(id) || !j.ScheduledFor.IsZero() || j.State == JobSkipped {
+			return false
+		}
+	} else if j.Mode != Online || j.ScheduledFor.IsZero() || !r.Schedule.valid(id) {
+		return false
+	}
 	switch j.State {
-	case JobQueued, JobFailed, JobInterrupted, JobDeleted, JobExpired:
+	case JobQueued, JobFailed, JobInterrupted, JobDeleted, JobExpired, JobSkipped:
 		return r.Artifact == nil && j.ArtifactID == ""
 	case JobReady:
 		a := r.Artifact
 		if a == nil || a.ID != id || j.ArtifactID != id || a.Envelope != j.Envelope ||
 			a.SnapshotAt.IsZero() || !a.SnapshotAt.Equal(j.SnapshotAt) || a.PublishedAt.IsZero() || !a.PublishedAt.Equal(j.PublishedAt) ||
-			!a.ExpiresAt.Equal(a.PublishedAt.Add(manualArtifactTTL)) || a.FileName != artifactFilename(a.SnapshotAt) ||
+			!a.ExpiresAt.Equal(expiration(r)) || !a.ScheduledFor.Equal(j.ScheduledFor) || a.FileName != artifactFilename(a.SnapshotAt) ||
 			a.Size <= 0 || a.Size > maxUploadBytes || a.ModifiedAt.IsZero() || len(a.Digest) != 2*sha256.Size {
 			return false
 		}
@@ -221,17 +235,21 @@ func (j *Jobs) publish(ctx context.Context, root *os.Root, snap FixedSnapshot, w
 	if err := errors.Join(syncBackupDirectory(root), syncBackupDirectory(work.root)); err != nil {
 		return err
 	}
-	job := j.records[id].Job
+	record := j.records[id]
+	job := &record.Job
 	at := j.now()
 	job.State, job.ArtifactID, job.PublishedAt = JobReady, id, at
-	record := jobRecord{Version: recordVersion, Job: job, Artifact: &artifactFile{
+	record.Artifact = &artifactFile{
 		Artifact: Artifact{ID: id, FileName: artifactFilename(snap.SnapshotAt), Size: info.Size(),
-			Envelope: job.Envelope, SnapshotAt: snap.SnapshotAt, PublishedAt: at, ExpiresAt: at.Add(manualArtifactTTL)},
+			Envelope: job.Envelope, SnapshotAt: snap.SnapshotAt, PublishedAt: at, ExpiresAt: expiration(record), ScheduledFor: job.ScheduledFor},
 		Digest: digest, ModifiedAt: info.ModTime().UTC(),
-	}}
+	}
 	if err := writeJobRecord(root, record); err != nil {
 		return err
 	}
 	j.records[id] = record
+	if record.Schedule != nil {
+		j.expireScheduled(ctx, root)
+	}
 	return nil
 }

@@ -11,7 +11,7 @@ import (
 	"vpn-sub/internal/store"
 )
 
-func registerTakeover(engine *gin.Engine, takeover *restore.Takeover, backups *backup.Service, sessionMW, adminMW gin.HandlerFunc) {
+func registerTakeover(engine *gin.Engine, takeover *restore.Takeover, backups *backup.Service, schedule *backup.ScheduleService, sessionMW, adminMW gin.HandlerFunc) {
 	path := engine.Group("/api/admin/settings/recovery/takeover", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		c.Next()
@@ -22,10 +22,16 @@ func registerTakeover(engine *gin.Engine, takeover *restore.Takeover, backups *b
 			FailSanitized(c, http.StatusInternalServerError, "读取接管状态失败", err)
 			return
 		}
+		plan, err := schedule.Settings(c.Request.Context())
+		if err != nil {
+			FailSanitized(c, http.StatusInternalServerError, "读取定时备份计划失败", err)
+			return
+		}
 		OK(c, struct {
 			restore.TakeoverStatus
 			Directory backup.ArchiveDirectoryStatus `json:"backup_directory"`
-		}{TakeoverStatus: status, Directory: backups.ArchiveDirectory("")})
+			Schedule  backup.ScheduleSettings       `json:"backup_schedule"`
+		}{TakeoverStatus: status, Directory: backups.ArchiveDirectory(""), Schedule: plan})
 	})
 	path.POST("", func(c *gin.Context) {
 		var req struct {

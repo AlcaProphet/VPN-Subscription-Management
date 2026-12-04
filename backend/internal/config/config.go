@@ -24,11 +24,12 @@ import (
 
 // 配置键常量（本 Step 起步集合，后续 Step 按需补充）
 const (
-	KeyConfigured = "configured"  // 系统是否已完成 Setup（"true"/"false"）
-	KeySigningKey = "signing_key" // 签名密钥（Setup 时生成，明文落库，Design1 §6.2）
-	KeyLogLevel   = "log_level"
-	KeyAppMode    = "app_mode"
-	KeySiteName   = "site_name"
+	KeyConfigured     = "configured"  // 系统是否已完成 Setup（"true"/"false"）
+	KeySigningKey     = "signing_key" // 签名密钥（Setup 时生成，明文落库，Design1 §6.2）
+	KeyLogLevel       = "log_level"
+	KeyAppMode        = "app_mode"
+	KeyBackupSchedule = "backup_schedule"
+	KeySiteName       = "site_name"
 	// Step 4 新增：本地认证与首管理员相关
 	KeyAllowLocalLogin  = "allow_local_login" // 允许本地登录（默认 true）
 	KeyAllowSelfreg     = "allow_selfreg"     // 允许自注册（默认 false）
