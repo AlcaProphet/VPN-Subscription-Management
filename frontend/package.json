@@ -27,7 +27,7 @@
     "@types/node": "^26.1.2",
     "@vitejs/plugin-vue": "^6.0.8",
     "@vue/test-utils": "^2.4.6",
-    "jsdom": "^25.0.1",
+    "jsdom": "^31.3.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.7.2",
     "vite": "^7.3.7",

@@ -1,6 +1,6 @@
 # Build44.md — 整站备份、定时备份与 Setup 恢复
 
-> **文档状态**　2026-12-24，v1.18。Step 0～14 已完成本地验收。管理端整站备份、定时计划、Setup 恢复和后台任务接管通过隔离 Production 浏览器验收。旧入口已退役，清空、应急与旧归档回读已在隔离候选验证。下一步为联合门禁与隔离容器验收。本文以 Design9 v1.15 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
+> **文档状态**　2026-12-25，v1.19。Step 0～15 已完成本地验收，联合门禁、候选镜像、隔离浏览器、旧版升级及独立回退见 §6.18。Step 16 跟踪人工核验、发布和专项收口。本文以 Design9 v1.15 为设计依据。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
 >
 > **编写基线**　`beta` / `89c6a17`（本地标签 `v4.1.8-beta.1`），嵌入迁移至 `0004`。Design9 在 `8089edf` 记录的测试及 Build43 Step 6 的旧版升级和备份属于历史基线。开始施工时重新记录提交、迁移序列和镜像摘要。[Design9 基线](Design9.md#63-当前代码基线验证) · [Build43 Step 6](Build43.md#step-6-验收记录2026-12-01) · [当前迁移末尾](backend/migrations/0004_provider_traffic_usage.sql)
 >
@@ -27,7 +27,7 @@
 | 12 | 定时计划、Cron 预览、去重和保留 | §8.3 | ☑ 本地验收通过，见 §6.15 |
 | 13 | 管理端整站备份与 Setup 恢复界面 | §1、§5、§8.2 | ☑ 本地验收通过，见 §6.16 |
 | 14 | 旧入口退役、清空／应急回归及部署说明 | §1、§7.1、§8.3 | ☑ 本地验收通过，见 §6.17 |
-| 15 | 工程联合验收、隔离 Docker 和浏览器端到端 | §6.2、§7.1 | ☐ 未开始 |
+| 15 | 工程联合验收、隔离 Docker 和浏览器端到端 | §6.2、§7.1 | ☑ 本地验收通过，见 §6.18 |
 | 16 | 用户人工验收、发布验证与专项收口 | §6.2、§7.1 | ☐ 未开始 |
 
 ```text
@@ -815,6 +815,36 @@ Go 1.26.4 下通过 `go build ./...`、`go vet ./...`、`go test ./...`、`errga
 
 部署合同见 [README 备份与升级](README.md#备份与升级) 及 [Compose 模板](docker-compose.yml.example)。用户人工核验登记在 [ProdTestList.md](ProdTestList.md#整站备份与-setup-恢复)。Step 15 执行全矩阵和旧版升级／独立回退，Step 16 同步人工、发布结果及 R31-01 正式结论。
 
+### 6.18 Step 15 执行记录（2026-12-25）
+
+施工基线为干净的 `beta` / `41000c845870e23b23ed5f3e7b3c2c252aaee6f8`，迁移链 `0001–0005`。复核 §6.17 已通过。按 §5 复验恢复控制面、后台任务接管、备份及分发的读写路径，并使用独立卷演练旧版迁移和回退。本轮使用 Docker Linux ARM64 候选、合成业务数据以及本地外部服务替身。验证日志保存在 `~/Library/Caches/vpn-sub-build44/step15-41000c8.EJXArpt9/`。
+
+依赖门禁首次报告 1 项 critical、4 项 high。经用户确认，测试环境升级至 `jsdom` 31.3.0、`parse5` 8.1.1，锁定 `vite` 7.3.8 和 `axios` 1.23.0，`ws` 随旧测试依赖移除。`npm ci` 和 `npm audit --audit-level=high` 复验通过，剩余 4 项 moderate。`npm test -- --maxWorkers=2` 通过 55 个文件、517 项，`npm run build` 通过，保留 Vite 分块大小提示。 [依赖声明](frontend/package.json) · [锁文件](frontend/package-lock.json)
+
+首轮并行执行容器构建和联合门禁时，`TestRenderClash10kRulesThreshold` 超过 500 ms，竞态运行另有 `TestRenderUserSubscription10kRules` 超过 500 ms 及 `TestProductionReloadKeepsHTTPAndOperation` 请求超时。`go build ./...`、`go vet ./...`、`go test -p 2 -count=1 ./...` 与 `errgate` 在 Go 1.26.11 下通过，45 个后端测试包通过。三个竞态失败项均在串行复跑通过。`GOMAXPROCS=1 go test -race -p 1 -count=1 ./...` 通过 44 个测试包，恢复包触发 Go 默认的 10 分钟包级超时。以 `GOMAXPROCS=6 go test -race -parallel=12 -timeout=20m -count=1 ./internal/restore` 单独复跑后，该包用时 374.26 秒并通过，保留原断言和业务超时。45 个测试包均已有竞态通过结果，汇总见 `gate-summary.json`。 [切换故障测试](backend/internal/restore/switch_test.go)
+
+依赖更新后的候选为 `vpn-build44:acceptance`，Linux ARM64 镜像 ID `sha256:388a6158c7b38e8b3142030397e474be456fdace67c8e91447c6cd3a76601d0b`，前端锁文件 SHA-256 为 `d9b7385697fb3e2fea1edda4db7286edd5d47748861da86632cc8aa69224fcae`。下表为此镜像的复验。对于旧镜像，使用 v4.1.7 的 AMD64 清单 `sha256:d8c9b1f0e3c0b4cc661a6c49937f6905fc9945a5a819a37e11440e87900026ab`。
+
+| 用例 | 已取得的隔离证据 |
+| --- | --- |
+| B44-15A/B · 交叉封装与空库 | 浏览器使用首次空目标恢复在线明文包，使用普通清空后的目标恢复维护加密包。生产生成的随机密钥和含非法 UTF-8、NUL 的定向密钥各通过两种封装。四次比对均含 6 个账号、4 个组、2 份个人订阅、2 个长期 Token、8 个版本、3 台流量主机、2 个流量账号、2 个节点、Xray 用户与独立账号和 2 份加密蓝图。管理员和两个原成员可登录，待审批和禁用账号仍受限，原会话、重置记录和临时 OIDC 票据在目标失效。核对签名密钥、业务密文、所有版本文件和当前链接、分享、规则和安装包字节，以及下载附件头与 `no-store`。原业务读链验证 SMTP、邮件模板、OIDC 密文、节点、云流量、Xray 个人及独立账号凭据、装配蓝图和定时计划。加密路径覆盖错密码重试、提交响应断流后查询终态和清空前私有产物与索引保留。目标重启后仍待接管，管理员操作后转为 `active`。见 `browser-rich-verified.log` 与脱敏比对脚本。 |
+| B44-15C · OIDC-only 与地址 | Chrome `159.0.8154.113` 用隔离 HTTPS IdP 执行 discovery、授权码换票和签名验证。目标发现旧域回调并提示入口，把回调重新推导为带 `/vpn` 前缀的受信入口后，拒绝不匹配原绑定的身份。原管理员验证通过后改为独立根回调，旧证明失效。再次推导并验证后完成提交，正式 OIDC 登录通过。将原入口转接至另一个空目标，沿用原回调验证，在同域指定根回调并复验，原管理员登录通过。HTTPS Cookie、一次性证明、并发及过期边界另见全量工程回归。见 `browser-oidc-verified.log`。 |
+| B44-15D · 原生容器和压力 | 应用 UID/GID `10001:10001`，业务卷和 `tmpfs` 归档挂载为不同文件系统。通过正式接口上传 300 MiB 与 60 MiB 两个安装包，实际下载明文归档 `377,617,169` 字节。在线与维护从受理到恢复分别为 231.91 和 211.19 ms，归档发布分别用时 5.82 和 6.81 s，容器进程峰值 RSS 分别为 266,272 和 529,100 KiB。采样归档挂载峰值 737,636 KiB，固定工作区采样到 369,128 KiB。在线登录、下载和单库写均成功。维护期业务返回 503，健康控制面持续可达。两轮临时反代并发探测期间，下载还出现 502，暂停后下载可用。独立挂载施加容量压力后，新作业报告空间不足，旧包可重试下载且业务仍可用。见 `load-verified.log`、`load-no-reuse.log` 和 `load-samples-*.txt`。 |
+| B44-15D · 代理限制与传输断流 | 隔离 Nginx 将 22 MiB 归档上传限制在 8 MiB，返回 413。恢复阈值后，中断发送了 512 KiB 的 TLS 上传，目标保持未配置。同一操作、同一归档重试通过预检，取消后状态持久为 `canceled`。另用同一候选在首次空库及清空目标完成 `377,616,451` 字节明文和 `377,708,811` 字节加密归档的完整恢复。上传及预检分别为 3.57 和 4.45 s，目标 RSS 峰值 44,220 和 307,916 KiB，私有恢复目录采样峰值 692,832 和 731,164 KiB，登录及两个原安装包的校验通过。独立大流测试对两种封装各验证一个 300 MiB 文件和 8,191 字节分段读取，峰值 RSS 分别为 37,184 和 485,328 KiB。见 `transfer.log`、`target-load-rerun.log` 与 `archive-large-*.log`。 |
+| B44-15E · 旧版升级与回退 | 运行中旧站下载整库包再原地升级。另一目标从旧 `tar.gz` 以旧镜像还原及登录后再升级。两条路径完成 `0003 → 0005`。合成 `0004` 迁移冲突返回 503，失败卷保持 `0003`，独立升级前副本用旧镜像复建通过。核对原管理员及原分组成员登录、分享和个人订阅 Token、附件及公开安装包字节、新版归档。实际旧 `.enc` 可在匹配的旧版 Setup 恢复公告配置，原账号和分享未进入目标。见 `upgrade-emergency-final.log`、`legacy-files-rerun.log` 与 `legacy-config-rerun.log`。 |
+| B44-15F · 清空与应急 | 四条旧接口返回 JSON 404，Setup 拒绝旧 `tar.gz` 和 `.enc`。普通清空保留归档及索引、停用旧计划并使旧会话失效。可读库应急走 SQL 清空，损坏库应急清理主库和旁路文件。未决切换记录时应急初始化被拒绝，数据及现场保留。涉及独立卷及私有挂载归属见 `upgrade-emergency.py`。 |
+| B44-15G · 实时时钟定时作业和接管 | 用 `Asia/Shanghai` 预览并启用每分钟计划，预览下一次为 `2026-12-25T02:47:00+08:00`，实际加密作业记录为 `2026-12-24T18:47:00Z` 并在约 7 秒后发布。浏览器从定时计划界面预览和确认启用明文计划，实际定时作业于 `2026-12-24T18:56:00Z` 受理，从历史列表下载 23,091,867 字节的归档。补充加密往返保留图标、现行及历史素材快照、流量读数和 Xray 用量。目标重启后发起素材同步返回 409，替身零请求。管理员接管后同一路径受理，替身收到一次请求。见 `load-verified.log`、`browser-extra-rerun.log` 的定时用例记录及 `browser-pool-rerun.log`。 |
+
+原生负载使用 `b44s15-load`，浏览器源／目标用 `b44s15-web`，旧版及应急用 `b44s15-ef-ejxarp`，传输故障用 `b44s15-transfer-ejxarp`，大包恢复用 `b44s15-target-load`。这些名称同时是测试容器或 Compose 项目以及各自数据卷的归属前缀。Linux 业务容器通过内部测试网络接入本地 TLS 代理，代理端口仅绑定宿主回环。
+
+§5.2 的精确故障标识以 `go-test-retest.jsonl` 和 `go-race-retest.jsonl` 的 Go 子用例名为准。切换测试在 63 个持久边界的动作前后分别注入失败，另有 12 个子进程硬退出点。同步错误、硬退出、归属不明及幂等重试均验证数据库、旁路文件及业务文件代次。 [持久切换](backend/internal/restore/switch_test.go) · [恢复窗口](backend/internal/restore/window_test.go)
+
+SQLite 快照、文件与清空并发、快照排空超时、归档层结束与限额、包预检、索引发布、下载租约、定时保留及接管联动由对应包定向用例复验。后台接管的工程测试使用流量服务、素材池和 Xray 替身，并核对供给方调用计数、重复接管和 V.PS 轮换落库失败。 [SQLite 快照](backend/internal/store/snapshot_test.go) · [受管文件并发](backend/internal/backup/snapshot_test.go) · [归档层](backend/internal/backup/archive_test.go) · [归档索引和租约](backend/internal/backup/jobs_test.go) · [下载票据](backend/internal/server/backup_test.go) · [计划去重和保留](backend/internal/backup/schedule_test.go) · [接管联动](backend/internal/server/settings_takeover_test.go) · [云流量接管](backend/internal/providertraffic/takeover_test.go)
+
+隔离复跑以 §4 的 Docker 构建命令及两个 `docker compose ... config --quiet` 检查为入口。证据目录保留 `candidate-final-id.log`、Compose 配置、TLS 转发器、`browser.mjs`、`compare-roundtrip.py`、`fixtureverify/main.go`、`upgrade-emergency.py`、`load.py`、`transfer.py` 和 `target-load.py`。`docker build` 使用候选提交和前端锁文件哈希作为镜像标签。浏览器脚本使用 `STEP15_DOMAINS=1` 构建完整合成样本，OIDC 回归使用 `STEP15_DIRECTED_ONLY=1 STEP15_EXTRA=1 STEP15_OIDC_ONLY=1`。大流测试用 `VPN_SUB_TEST_LARGE_ARCHIVE=gzip`、`VPN_SUB_TEST_LARGE_ARCHIVE=age-v1` 分别运行 `TestArchiveLargeStream`，在独立测试进程采样 RSS。
+
+Compose 配置、Markdown 链接及 `git diff --check` 均通过。隔离容器、卷、网络、测试归档和临时证书已清理，候选镜像保留以供 Step 16 使用。
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-12-02 | 根据 Design9 v1.4、ExportRelated1 v1.6 和 Build28、Build31、Build43 的执行结构建立 Step 0–16、实施合同和联合验收矩阵。 |
@@ -836,3 +866,4 @@ Go 1.26.4 下通过 `go build ./...`、`go vet ./...`、`go test ./...`、`errga
 | v1.16 | 2026-12-04 | 冻结定时备份管理与预览接口，记录 IANA 调度、持久去重、保留清理和恢复接管的本地验收。 |
 | v1.17 | 2026-12-24 | 记录管理端整站备份、Setup 恢复、后台任务接管及双封装 Production 浏览器验收。 |
 | v1.18 | 2026-12-24 | 记录旧入口退役、清空和应急回归、旧版归档隔离复验及部署说明。 |
+| v1.19 | 2026-12-25 | 完成 Step 15 联合门禁、隔离复验和旧版升级／回退，修复 npm high 门禁。 |
