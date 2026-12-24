@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"vpn-sub/internal/config"
 	"vpn-sub/internal/store"
 )
 
@@ -60,7 +61,7 @@ func (s *Service) ClearTablesTx(ctx context.Context, tx *sql.Tx) error {
 		"download_tokens", "share_tokens", "rule_tokens", "password_reset_tokens", "oidc_login_tickets", "oidc_states",
 		"mail_result_logs", "access_logs", "versions",
 		"custom_subscriptions", "share_subscriptions", "rules", "subscriptions",
-		"users", "groups", "platforms", "system_config",
+		"users", "groups", "platforms",
 	}
 	// 服务器剩余流量功能表为 Build41 新增；仅含 0001 的旧库或迁移失败后的应急路径允许其尚未建立。
 	providerTrafficExists, err := store.TableExistsTx(ctx, tx, "provider_traffic_settings")
@@ -76,6 +77,10 @@ func (s *Service) ClearTablesTx(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+t); err != nil {
 			return fmt.Errorf("清空表 %s 失败: %w", t, err)
 		}
+	}
+	// 运行模式由进程启动写入。保留该标记，清空后重新 Setup 无需重启即可生成可恢复的备份。
+	if _, err := tx.ExecContext(ctx, "DELETE FROM system_config WHERE key <> ?", config.KeyAppMode); err != nil {
+		return fmt.Errorf("清空表 system_config 失败: %w", err)
 	}
 	return nil
 }
@@ -119,7 +124,7 @@ func (s *Service) ClearAll(ctx context.Context, confirmWord string) error {
 	}
 	cleared = true
 	callAfter(true) // 清库成功后立即清空短期日志并启动新代次，避免文件删除期间阻塞业务
-	// 2) 删数据文件（版本文件目录 + /public 资源）；失败记错误日志并提示，不阻断回 Setup
+	// 2) 删版本文件及公开资源，私有备份和索引不在清理范围。失败记录目录并保留 Setup 入口。
 	var fileErrs []string
 	for _, dir := range []string{"contents", "public"} {
 		if err := os.RemoveAll(filepath.Join(s.dataDir, dir)); err != nil {

@@ -184,7 +184,7 @@ async function doReinitialize() {
         <!-- 重新初始化（应急全清；自动触发仅保留此按钮） -->
         <div class="flex flex-col gap-2">
           <div class="font-medium">重新初始化（应急全清）</div>
-          <Alert type="warning" show-icon message="将清空全部数据回到首次配置状态；数据库损坏时自动降级为删除数据库文件重建" />
+          <Alert type="warning" show-icon message="将清空业务数据和系统配置，停止原定时备份计划。数据库损坏时将删除数据库后重建。私有备份文件及历史索引会保留。" />
           <Button class="self-start" v-if="!reinitConfirm" danger @click="reinitConfirm = true">重新初始化</Button>
           <template v-else>
             <Alert type="error" show-icon message="此操作不可恢复！再次点击确认执行全清（操作码兼承担确认词职能）" />

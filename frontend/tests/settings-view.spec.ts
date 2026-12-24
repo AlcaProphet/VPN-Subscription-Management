@@ -51,10 +51,7 @@ vi.mock('@/api/settings', () => ({
   saveAnnouncement: vi.fn(),
   getDebug: vi.fn().mockResolvedValue({ on: false }),
   saveDebug: vi.fn(),
-  exportConfig: vi.fn(),
-  importConfig: vi.fn(),
   clearAll: vi.fn(),
-  downloadBackup: vi.fn(),
   getAdvancedSettings: vi.fn().mockResolvedValue({ advanced_mode: false, collect_interval_minutes: 10, traffic_card_enabled: true }),
   saveAdvancedSettings: vi.fn(),
   getAdminTask: vi.fn(),
@@ -131,14 +128,19 @@ describe('SettingsView 基础渲染', () => {
     expect(wrapper.text()).toContain('高级模式')
   })
 
-  it('渲染配置导入导出入口', async () => {
+  it('Production 数据管理使用整站备份入口', async () => {
+    useSystemStore().status = {
+      configured: true, app_mode: 'prod', advanced_mode: false, emergency: false,
+    }
     const wrapper = mount(SettingsView, {
       global: {
         mocks: { $router: { push: vi.fn() } },
       },
     })
     await flushPromises()
-    expect(wrapper.text()).toMatch(/导出|导入/)
+    expect(wrapper.text()).toContain('整站备份与定时计划')
+    expect(wrapper.find('#import-export').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('下载备份（tar.gz）')
   })
 
   it('高级模式未开启时展示 DISABLE 确认说明', async () => {
@@ -152,14 +154,14 @@ describe('SettingsView 基础渲染', () => {
     expect(wrapper.text()).toContain('关闭高级模式会清空')
   })
 
-  it('Dev 模式展示配置导入导出不可用提示', async () => {
+  it('Dev 模式展示整站备份仅限 Production 的提示', async () => {
     const wrapper = mount(SettingsView, {
       global: {
         mocks: { $router: { push: vi.fn() } },
       },
     })
     await flushPromises()
-    expect(wrapper.text()).toContain('Dev 模式不提供配置导入导出')
+    expect(wrapper.text()).toContain('整站备份仅在 Production 模式下提供')
   })
 
   it('OIDC Secret 空回显、状态标签与空值保存提交', async () => {
@@ -225,7 +227,7 @@ describe('SettingsView 基础渲染', () => {
     expect(card.find('input').exists()).toBe(false)
   })
 
-  it('Production 导入确认包含服务器流量重新绑定提示', async () => {
+  it('清空确认说明计划停止且备份文件和索引保留', async () => {
     const system = useSystemStore()
     system.status = {
       configured: true,
@@ -239,18 +241,17 @@ describe('SettingsView 基础渲染', () => {
       },
     })
     await flushPromises()
-    const importButton = wrapper.findAll('button')
-      .find((button) => button.text().replace(/\s/g, '') === '导入')
-    expect(importButton).toBeTruthy()
-    await importButton!.trigger('click')
+    const clearButton = wrapper.findAll('button')
+      .find((button) => button.text().replace(/\s/g, '') === '一键清空所有数据')
+    expect(clearButton).toBeTruthy()
+    await clearButton!.trigger('click')
     await flushPromises()
     const modal = wrapper.findAllComponents(ConfirmModal)
       .find((item) => item.props('open') === true)
     expect(modal).toBeTruthy()
     const content = String(modal!.props('content'))
-    expect(content).toContain('服务器剩余流量')
-    expect(content).toContain('重新绑定')
-    expect(content).toContain('所有主机绑定和凭据会被清除')
+    expect(content).toContain('停止原定时备份计划')
+    expect(content).toContain('私有备份文件及历史索引会保留')
   })
 
 })

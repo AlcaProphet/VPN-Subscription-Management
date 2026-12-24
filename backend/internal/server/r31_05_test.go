@@ -1,88 +1,15 @@
 package server
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
 	"vpn-sub/internal/config"
-	"vpn-sub/internal/log"
 	"vpn-sub/internal/store"
 )
-
-// buildR3105ImportFile 构造真实 v2 加密导出文件（本地登录关闭、OIDC 参数完整，但 oidc_configured 可控）。
-func buildR3105ImportFile(t *testing.T, oidcConfigured string) []byte {
-	t.Helper()
-	ctx := context.Background()
-	dataDir := t.TempDir()
-	st, err := store.Open(dataDir, "source.db")
-	if err != nil {
-		t.Fatalf("打开导出源库失败: %v", err)
-	}
-	defer st.Close()
-	if err := st.Migrate(ctx, downloadTestFS()); err != nil {
-		t.Fatalf("迁移导出源库失败: %v", err)
-	}
-	cfg := config.NewService(st, log.New("error", "console"))
-	signingKey := "r3105-http-test-signing-key"
-	secretCipher, err := config.Encrypt([]byte("oidc-secret"), []byte(signingKey))
-	if err != nil {
-		t.Fatalf("加密测试 Secret 失败: %v", err)
-	}
-	for k, v := range map[string]string{
-		config.KeyConfigured:      "true",
-		config.KeyAllowLocalLogin: "false",
-		config.KeySigningKey:      signingKey,
-		"frontend_url":            "https://app.example.com",
-		"oidc_configured":         oidcConfigured,
-		"oidc_provider_type":      "generic",
-		"oidc_params_generic": fmt.Sprintf(
-			`{"base_url":"https://idp.example.com","client_id":"client","client_secret":%q}`, secretCipher),
-	} {
-		if err := cfg.Set(ctx, k, v); err != nil {
-			t.Fatalf("写入导出源配置 %s 失败: %v", k, err)
-		}
-	}
-	svc := config.NewExportService(st, cfg, dataDir, "prod", log.New("error", "console"))
-	data, err := svc.Export(ctx, "export-pass-123")
-	if err != nil {
-		t.Fatalf("生成导入文件失败: %v", err)
-	}
-	return data
-}
-
-func multipartR3105ImportBody(t *testing.T, data []byte, confirmWord, disableWord string) ([]byte, string) {
-	t.Helper()
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
-	fw, err := w.CreateFormFile("file", "r3105.enc")
-	if err != nil {
-		t.Fatalf("创建 file 字段失败: %v", err)
-	}
-	if _, err := fw.Write(data); err != nil {
-		t.Fatalf("写入文件字段失败: %v", err)
-	}
-	for k, v := range map[string]string{
-		"password":             "export-pass-123",
-		"confirm_word":         confirmWord,
-		"disable_confirm_word": disableWord,
-	} {
-		if err := w.WriteField(k, v); err != nil {
-			t.Fatalf("写入字段 %s 失败: %v", k, err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("关闭 multipart 失败: %v", err)
-	}
-	return buf.Bytes(), w.FormDataContentType()
-}
 
 func serverSystemConfigSnapshot(t *testing.T, st *store.Store) map[string]string {
 	t.Helper()
@@ -105,42 +32,6 @@ func serverSystemConfigSnapshot(t *testing.T, st *store.Store) map[string]string
 	return out
 }
 
-// TestR3105ImportHTTPRejectsBeforeOverwrite Setup/管理端 v2 导入都在覆盖前同步拒绝且配置不变。
-func TestR3105ImportHTTPRejectsBeforeOverwrite(t *testing.T) {
-	data := buildR3105ImportFile(t, "false")
-	for _, tc := range []struct {
-		name        string
-		path        string
-		needToken   bool
-		disableWord string
-	}{
-		{name: "setup", path: "/api/setup/import", needToken: false, disableWord: ""},
-		{name: "admin", path: "/api/admin/settings/import", needToken: true, disableWord: config.ConfirmWordDisable},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := newImportTestServer(t)
-			token := ""
-			if tc.needToken {
-				token = regUser(t, srv, "r3105-import-admin", "r3105-import-admin@example.com", "password123")
-			}
-			before := serverSystemConfigSnapshot(t, srv.store)
-			body, ct := multipartR3105ImportBody(t, data, config.ConfirmWordImport, tc.disableWord)
-			w := sendImportRequest(t, srv, tc.path, token, body, ct, nil)
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("应在覆盖前返回 400: code=%d body=%s", w.Code, w.Body.String())
-			}
-			if !strings.Contains(w.Body.String(), "oidc_configured") {
-				t.Fatalf("拒绝原因应指向 oidc_configured: %s", w.Body.String())
-			}
-			after := serverSystemConfigSnapshot(t, srv.store)
-			if !reflect.DeepEqual(before, after) {
-				t.Fatalf("拒绝导入后配置应不变:\nbefore=%v\nafter=%v", before, after)
-			}
-		})
-	}
-}
-
-// TestR3105AddressSaveImmediateAndClearHTTP 地址保存即时生效、独立回调优先、显式清除回退，且响应不再返回 need_restart。
 func TestR3105AddressSaveImmediateAndClearHTTP(t *testing.T) {
 	srv := newDownloadTestServer(t)
 	token := regUser(t, srv, "r3105-address-admin", "r3105-address-admin@example.com", "password123")

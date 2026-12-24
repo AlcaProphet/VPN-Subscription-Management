@@ -5,23 +5,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	stdmail "net/mail"
 
+	"vpn-sub/internal/backup"
 	"vpn-sub/internal/config"
 	"vpn-sub/internal/log"
 	"vpn-sub/internal/mail"
+	"vpn-sub/internal/restore"
 	"vpn-sub/internal/store"
-	"vpn-sub/migrations"
 )
 
 // startSmokeSMTPServer 启动仅监听回环地址的本地 SMTP mock，捕获 DATA 报文字节。
@@ -113,9 +116,9 @@ func readSmokeTextPart(t *testing.T, msg []byte) (subject, textBody string) {
 }
 
 // TestMailTemplateIsolatedSmoke 使用隔离临时库 + 本地 SMTP mock 覆盖 API、实际 MIME、审批一封、
-// 模板预览零写入和配置导出/导入往返。
+// 模板预览零写入及整站备份预检后的模板读取。
 func TestMailTemplateIsolatedSmoke(t *testing.T) {
-	srv := newImportTestServer(t)
+	srv := newFullMigrationServerInMode(t, "prod")
 	ctx := context.Background()
 	host, port, messages := startSmokeSMTPServer(t)
 	for k, v := range map[string]string{
@@ -195,34 +198,49 @@ func TestMailTemplateIsolatedSmoke(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	// 配置往返：同一临时库导出，导入第二个临时全量库，模板覆盖必须保留。
-	exportSvc := config.NewExportService(srv.store, srv.cfg, t.TempDir(), "prod", log.New("error", "console"))
-	exportSvc.SetValidateConfig(mail.ValidateTemplateOverrides)
-	data, err := exportSvc.Export(ctx, "export-pass-123")
-	if err != nil {
-		t.Fatalf("导出失败: %v", err)
+	for key, value := range map[string]string{config.KeyAppMode: "prod", config.KeyConfigured: "true"} {
+		if err := srv.cfg.Set(ctx, key, value); err != nil {
+			t.Fatal(err)
+		}
 	}
-	targetDir := t.TempDir()
-	targetSt, err := store.Open(targetDir, "test.db")
+	target := backup.NewService(nil, t.TempDir(), "prod", log.New("error", "console"))
+	var candidate *backup.Candidate
+	err = srv.backups.WithArchive(ctx, backup.Online, "", "test", backup.PlainGzip, "",
+		func(ctx context.Context, _ backup.Manifest, name string) error {
+			f, err := os.Open(name)
+			if err != nil {
+				return err
+			}
+			candidate, err = target.ExtractArchive(ctx, f, "")
+			return errors.Join(err, f.Close())
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = targetSt.Close() })
-	if err := targetSt.Migrate(ctx, migrations.FS); err != nil {
-		t.Fatalf("目标库迁移失败: %v", err)
+	t.Cleanup(func() {
+		if err := candidate.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := restore.Validate(ctx, candidate); err != nil {
+		t.Fatal(err)
 	}
+	targetSt, err := store.Open(candidate.Root().Name(), "app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := targetSt.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	targetCfg := config.NewService(targetSt, log.New("error", "console"))
-	targetSvc := config.NewExportService(targetSt, targetCfg, targetDir, "prod", log.New("error", "console"))
-	targetSvc.SetValidateConfig(mail.ValidateTemplateOverrides)
-	if err := targetSvc.Import(ctx, data, "export-pass-123", config.ConfirmWordImport, false); err != nil {
-		t.Fatalf("配置往返导入失败: %v", err)
-	}
 	targetMail := mail.NewService(targetCfg, log.New("error", "console"))
 	for _, def := range mail.Definitions() {
 		want := customTemplates[def.ID]
 		tpl, state, err := targetMail.LoadTemplate(ctx, def.ID)
 		if err != nil || state != mail.TemplateStateCustomized || tpl != want {
-			t.Fatalf("配置往返后 %s 模板覆盖未保留: got=%+v want=%+v state=%s err=%v", def.ID, tpl, want, state, err)
+			t.Fatalf("整站备份预检后 %s 模板覆盖未保留: got=%+v want=%+v state=%s err=%v", def.ID, tpl, want, state, err)
 		}
 	}
 }

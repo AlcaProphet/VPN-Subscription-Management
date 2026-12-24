@@ -112,7 +112,7 @@ func TestBackupHTTPAdmissionOnlineAndMaintenance(t *testing.T) {
 			token string
 			want  int
 		}{{"", http.StatusUnauthorized}, {admin, http.StatusConflict}} {
-			w := profileReq(t, srv, http.MethodGet, legacyBackupPath, check.token, nil)
+			w := profileReq(t, srv, http.MethodPost, backupsPath+"/jobs", check.token, map[string]string{"envelope": "gzip"})
 			if w.Code != check.want {
 				t.Errorf("%s 控制面状态: %d，预期 %d", mode, w.Code, check.want)
 			}
@@ -125,7 +125,7 @@ func TestBackupHTTPAdmissionOnlineAndMaintenance(t *testing.T) {
 				if _, err := srv.store.DB().Exec(`UPDATE users SET role = ? WHERE email = ?`, check.role, email); err != nil {
 					t.Fatal(err)
 				}
-				w := profileReq(t, srv, http.MethodGet, legacyBackupPath, admin, nil)
+				w := profileReq(t, srv, http.MethodPost, backupsPath+"/jobs", admin, map[string]string{"envelope": "gzip"})
 				if w.Code != check.want {
 					t.Errorf("控制面未按当前角色 %s 校验: %d", check.role, w.Code)
 				}
@@ -140,12 +140,6 @@ func TestBackupHTTPAdmissionOnlineAndMaintenance(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-	}
-	srv.backups.SetCredentialCheck(srv.providerTraffic.CaptureSnapshotCredentialCheck)
-	if w := profileReq(t, srv, http.MethodGet, legacyBackupPath, admin, nil); w.Code != http.StatusOK ||
-		w.Header().Get("Content-Type") != "application/gzip" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") ||
-		!strings.HasSuffix(w.Header().Get("Content-Disposition"), `.tar.gz"`) {
-		t.Fatalf("业务恢复后的旧备份响应不符: %d %v", w.Code, w.Header())
 	}
 	var downloads int
 	if err := srv.store.DB().QueryRow(`SELECT count(*) FROM access_logs WHERE resource_slug = ?`, share.Data.Slug).Scan(&downloads); err != nil || downloads != 1 {

@@ -57,10 +57,10 @@ func setupInitializationGate(window *restore.Window, restoreHandler *setupRestor
 			return
 		}
 		switch c.FullPath() {
-		case "/api/setup/quickstart", "/api/setup/oidc", "/api/setup/oidc/test", "/api/setup/import",
+		case "/api/setup/quickstart", "/api/setup/oidc", "/api/setup/oidc/test",
 			"/api/auth/register", "/api/auth/oidc/login", config.OidcCallbackPath,
 			"/api/auth/oidc/mock/login", "/api/auth/oidc/bind", "/api/auth/oidc/exchange",
-			"/api/admin/settings/clear_all", "/api/admin/settings/import",
+			"/api/admin/settings/clear_all",
 			"/api/emergency/reinitialize", "/api/emergency/reset_password":
 			release, err := window.BeginInitialization()
 			if err != nil {

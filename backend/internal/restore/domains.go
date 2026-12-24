@@ -9,6 +9,7 @@ import (
 	"vpn-sub/internal/backup"
 	"vpn-sub/internal/config"
 	"vpn-sub/internal/download"
+	"vpn-sub/internal/mail"
 	"vpn-sub/internal/node"
 	"vpn-sub/internal/platform"
 	"vpn-sub/internal/pool"
@@ -31,6 +32,9 @@ func validateDomains(ctx context.Context, st *store.Store, cfg *config.Service, 
 	}
 	if _, err := cfg.Get(ctx, "smtp_password"); err != nil {
 		return domainError("SMTP 凭据", 0)
+	}
+	if err := checkMailTemplates(ctx, cfg); err != nil {
+		return domainError("邮件模板", 0)
 	}
 	if err := backup.CheckBackupSchedule(ctx, cfg, key); err != nil {
 		return domainError("定时备份计划", 0)
@@ -67,4 +71,23 @@ func validateDomains(ctx context.Context, st *store.Store, cfg *config.Service, 
 		return domainError("业务文件清单", 0)
 	}
 	return nil
+}
+
+func checkMailTemplates(ctx context.Context, cfg *config.Service) error {
+	overrides := make(map[string]string)
+	for _, def := range mail.Definitions() {
+		present, err := cfg.Exists(ctx, def.ConfigKey)
+		if err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		value, err := cfg.Get(ctx, def.ConfigKey)
+		if err != nil {
+			return err
+		}
+		overrides[def.ConfigKey] = value
+	}
+	return mail.ValidateTemplateOverrides(overrides)
 }

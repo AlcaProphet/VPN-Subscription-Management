@@ -207,7 +207,7 @@ func TestSnapshotShutdownCancelsSlotAndResumesBusiness(t *testing.T) {
 		done <- svc.WithSnapshot(t.Context(), Maintenance, func(context.Context, FixedSnapshot) error { return io.ErrUnexpectedEOF })
 	}()
 	awaitSnapshot(t, admission.DrainSignal(ctx))
-	if err := svc.CreateBackup(t.Context(), io.Discard); !errors.Is(err, ErrBusy) {
+	if err := svc.WithSnapshot(t.Context(), Online, func(context.Context, FixedSnapshot) error { return nil }); !errors.Is(err, ErrBusy) {
 		t.Fatalf("第二个作业应冲突: %v", err)
 	}
 	awaitSnapshot(t, svc.Stop())
@@ -218,7 +218,7 @@ func TestSnapshotShutdownCancelsSlotAndResumesBusiness(t *testing.T) {
 	_, businessDone, err := st.Admission().Business(t.Context())
 	mustBackup(t, err)
 	businessDone()
-	if err := svc.CreateBackup(t.Context(), io.Discard); !errors.Is(err, ErrStopped) {
+	if err := svc.WithSnapshot(t.Context(), Online, func(context.Context, FixedSnapshot) error { return nil }); !errors.Is(err, ErrStopped) {
 		t.Fatalf("服务退出后仍接收作业: %v", err)
 	}
 }

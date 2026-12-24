@@ -26,7 +26,7 @@ type SetupHandler struct {
 func RegisterSetupRoutes(engine *gin.Engine, h *SetupHandler) {
 	// GET /api/setup/status 不单独实现：复用 /api/system/status 的 configured 字段，避免重复端点
 	engine.POST("/api/setup/quickstart", h.quickstart) // 仅在未配置状态暴露（处理器内校验）
-	engine.POST("/api/setup/oidc", h.oidcSetup)        // 高级配置分支（Step 6）；Build3 追加 POST /api/setup/import
+	engine.POST("/api/setup/oidc", h.oidcSetup)        // 高级配置分支（Step 6）
 }
 
 func (h *SetupHandler) quickstart(c *gin.Context) {

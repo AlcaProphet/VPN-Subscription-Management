@@ -2,9 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,47 +9,16 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/crypto/argon2"
-
 	"vpn-sub/internal/config"
 )
 
-// sealR3106ImportFile 生成 R31-06 导入拒绝测试用的 v1/v2 加密文件。
-func sealR3106ImportFile(t *testing.T, version int, cfg map[string]string) []byte {
-	t.Helper()
-	plain, err := json.Marshal(config.ExportPayload{FormatVersion: version, Config: cfg})
-	if err != nil {
-		t.Fatalf("序列化导入文件失败: %v", err)
-	}
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		t.Fatalf("生成 salt 失败: %v", err)
-	}
-	key := argon2.IDKey([]byte("export-pass-123"), salt, 1, 64*1024, 4, 32)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		t.Fatalf("创建 AES cipher 失败: %v", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		t.Fatalf("创建 GCM 失败: %v", err)
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		t.Fatalf("生成 nonce 失败: %v", err)
-	}
-	out := append(salt, nonce...)
-	out = gcm.Seal(out, nonce, plain, nil)
-	return out
-}
-
-// seedR3106ProductionMock 在隔离 Production 库中直接造 mock 历史配置与可被导入覆盖的 app_mode。
+// seedR3106ProductionMock 在隔离 Production 库中直接造 mock 历史配置与与运行模式不一致的旧 app_mode。
 func seedR3106ProductionMock(t *testing.T, srv *Server) {
 	t.Helper()
 	for k, v := range map[string]string{
 		config.KeyConfigured:      "true",
 		config.KeyAllowLocalLogin: "true",
-		config.KeyAppMode:         "dev", // 模拟导入覆盖：Production 运行判断不得信任该值
+		config.KeyAppMode:         "dev", // 模拟历史配置：Production 运行判断不得信任该值
 		"oidc_configured":         "true",
 		"oidc_provider_type":      "mock",
 		"oidc_params_mock":        "{}",
@@ -67,7 +33,7 @@ func seedR3106ProductionMock(t *testing.T, srv *Server) {
 
 // TestR3106ProductionStatusAndAdminReadOnly Production 公开状态不得暴露 mock，管理端仍可只读查看并提示。
 func TestR3106ProductionStatusAndAdminReadOnly(t *testing.T) {
-	srv := newImportTestServer(t)
+	srv := newFullMigrationServerInMode(t, "prod")
 	seedR3106ProductionMock(t, srv)
 
 	w := doReq(t, srv, http.MethodGet, "/api/system/status")
@@ -112,7 +78,7 @@ func TestR3106ProductionStatusAndAdminReadOnly(t *testing.T) {
 // TestR3106ProductionSaveSetupAndTestConnectionRejectMock 两个保存入口拒绝 mock；两个测试连接都不得报告通过。
 func TestR3106ProductionSaveSetupAndTestConnectionRejectMock(t *testing.T) {
 	t.Run("setup save", func(t *testing.T) {
-		srv := newImportTestServer(t)
+		srv := newFullMigrationServerInMode(t, "prod")
 		before := serverSystemConfigSnapshot(t, srv.store)
 		body, _ := json.Marshal(map[string]string{"provider_type": "mock"})
 		req := httptest.NewRequest(http.MethodPost, "/api/setup/oidc", bytes.NewReader(body))
@@ -129,7 +95,7 @@ func TestR3106ProductionSaveSetupAndTestConnectionRejectMock(t *testing.T) {
 	})
 
 	t.Run("setup test connection", func(t *testing.T) {
-		srv := newImportTestServer(t)
+		srv := newFullMigrationServerInMode(t, "prod")
 		body, _ := json.Marshal(map[string]string{"provider_type": "mock"})
 		req := httptest.NewRequest(http.MethodPost, "/api/setup/oidc/test", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -152,7 +118,7 @@ func TestR3106ProductionSaveSetupAndTestConnectionRejectMock(t *testing.T) {
 	})
 
 	t.Run("admin save", func(t *testing.T) {
-		srv := newImportTestServer(t)
+		srv := newFullMigrationServerInMode(t, "prod")
 		token := regUser(t, srv, "r3106-save-admin", "r3106-save-admin@example.com", "password123")
 		before := serverSystemConfigSnapshot(t, srv.store)
 		w := profileReq(t, srv, http.MethodPut, "/api/admin/settings/oidc", token, map[string]any{
@@ -169,7 +135,7 @@ func TestR3106ProductionSaveSetupAndTestConnectionRejectMock(t *testing.T) {
 	})
 
 	t.Run("admin test connection", func(t *testing.T) {
-		srv := newImportTestServer(t)
+		srv := newFullMigrationServerInMode(t, "prod")
 		token := regUser(t, srv, "r3106-test-admin", "r3106-test-admin@example.com", "password123")
 		w := profileReq(t, srv, http.MethodPost, "/api/admin/settings/oidc/test", token, map[string]any{
 			"provider_type": "mock", "base_url": "", "realm": "", "client_id": "", "client_secret": "",
@@ -194,7 +160,7 @@ func TestR3106ProductionSaveSetupAndTestConnectionRejectMock(t *testing.T) {
 // TestR3106ProductionExistingMockCannotStartOrCompleteLogin 旧库/导入残留 mock 配置在 Production 下不能发起或完成登录。
 func TestR3106ProductionExistingMockCannotStartOrCompleteLogin(t *testing.T) {
 	t.Run("login initiation", func(t *testing.T) {
-		srv := newImportTestServer(t)
+		srv := newFullMigrationServerInMode(t, "prod")
 		seedR3106ProductionMock(t, srv)
 		w := doReq(t, srv, http.MethodGet, "/api/auth/oidc/login")
 		if w.Code != http.StatusBadRequest {
@@ -210,7 +176,7 @@ func TestR3106ProductionExistingMockCannotStartOrCompleteLogin(t *testing.T) {
 	})
 
 	t.Run("bind initiation", func(t *testing.T) {
-		srv := newImportTestServer(t)
+		srv := newFullMigrationServerInMode(t, "prod")
 		seedR3106ProductionMock(t, srv)
 		token := regUser(t, srv, "r3106-bind-admin", "r3106-bind-admin@example.com", "password123")
 		w := profileReq(t, srv, http.MethodPost, "/api/auth/oidc/bind", token, nil)
@@ -227,7 +193,7 @@ func TestR3106ProductionExistingMockCannotStartOrCompleteLogin(t *testing.T) {
 	})
 
 	t.Run("mock login", func(t *testing.T) {
-		srv := newImportTestServer(t)
+		srv := newFullMigrationServerInMode(t, "prod")
 		seedR3106ProductionMock(t, srv)
 		body, _ := json.Marshal(map[string]any{"email": "r3106@example.com", "email_verified": true})
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/oidc/mock/login", bytes.NewReader(body))
@@ -247,7 +213,7 @@ func TestR3106ProductionExistingMockCannotStartOrCompleteLogin(t *testing.T) {
 	})
 
 	t.Run("callback exchange", func(t *testing.T) {
-		srv := newImportTestServer(t)
+		srv := newFullMigrationServerInMode(t, "prod")
 		seedR3106ProductionMock(t, srv)
 		if _, err := srv.store.DB().Exec(
 			`INSERT INTO oidc_states (state, code_verifier, nonce, intent, provider_type, config_hash, redirect_uri)
@@ -271,9 +237,9 @@ func TestR3106ProductionExistingMockCannotStartOrCompleteLogin(t *testing.T) {
 	})
 }
 
-// TestR3106ProductionLocalAuthCannotLockOutWithMock DB app_mode 被覆盖成 dev 也不能用 mock 关闭本地登录。
+// TestR3106ProductionLocalAuthCannotLockOutWithMock 历史 DB app_mode 为 dev 也不能用 mock 关闭本地登录。
 func TestR3106ProductionLocalAuthCannotLockOutWithMock(t *testing.T) {
-	srv := newImportTestServer(t)
+	srv := newFullMigrationServerInMode(t, "prod")
 	seedR3106ProductionMock(t, srv)
 	token := regUser(t, srv, "r3106-local-admin", "r3106-local-admin@example.com", "password123")
 	w := profileReq(t, srv, http.MethodPut, "/api/admin/settings/local-auth", token, map[string]any{
@@ -288,90 +254,5 @@ func TestR3106ProductionLocalAuthCannotLockOutWithMock(t *testing.T) {
 	}
 	if allow != "true" {
 		t.Fatalf("拒绝保存后 allow_local_login 不得变化，实际 %q", allow)
-	}
-}
-
-// TestR3106HTTPImportsRejectMock v1/v2 的 Setup/管理端导入遇到 mock 类型或 oidc_params_mock 键时整体拒绝且不写库。
-func TestR3106HTTPImportsRejectMock(t *testing.T) {
-	cases := []struct {
-		name    string
-		version int
-		cfg     map[string]string
-	}{
-		{
-			name:    "生效类型 mock",
-			version: 1,
-			cfg: map[string]string{
-				config.KeyConfigured:      "true",
-				config.KeyAllowLocalLogin: "true",
-				"oidc_configured":         "true",
-				"oidc_provider_type":      "mock",
-			},
-		},
-		{
-			name:    "仅空 oidc_params_mock",
-			version: config.FormatVersion,
-			cfg: map[string]string{
-				config.KeyConfigured:      "true",
-				config.KeyAllowLocalLogin: "true",
-				"oidc_params_mock":        "",
-			},
-		},
-		{
-			name:    "生效类型 mock 且本地登录关闭",
-			version: config.FormatVersion,
-			cfg: map[string]string{
-				config.KeyConfigured:      "true",
-				config.KeyAllowLocalLogin: "false",
-				"oidc_configured":         "false",
-				"oidc_provider_type":      "mock",
-			},
-		},
-		{
-			name:    "非空 oidc_params_mock 且本地登录关闭",
-			version: config.FormatVersion,
-			cfg: map[string]string{
-				config.KeyConfigured:      "true",
-				config.KeyAllowLocalLogin: "false",
-				"oidc_configured":         "false",
-				"oidc_params_mock":        `{"base_url":"","client_id":""}`,
-			},
-		},
-	}
-	for _, tc := range cases {
-		data := sealR3106ImportFile(t, tc.version, tc.cfg)
-		for _, entry := range []struct {
-			name        string
-			path        string
-			needToken   bool
-			disableWord string
-		}{
-			{name: "setup", path: "/api/setup/import", needToken: false},
-			{name: "admin", path: "/api/admin/settings/import", needToken: true, disableWord: config.ConfirmWordDisable},
-		} {
-			t.Run(tc.name+"/"+entry.name, func(t *testing.T) {
-				srv := newImportTestServer(t)
-				token := ""
-				if entry.needToken {
-					token = regUser(t, srv, "r3106-http-import-admin", "r3106-http-import-admin@example.com", "password123")
-				}
-				before := serverSystemConfigSnapshot(t, srv.store)
-				body, ct := multipartR3105ImportBody(t, data, config.ConfirmWordImport, entry.disableWord)
-				w := sendImportRequest(t, srv, entry.path, token, body, ct, nil)
-				if w.Code != http.StatusBadRequest {
-					t.Fatalf("含 mock 配置的导入应 400: %d %s", w.Code, w.Body.String())
-				}
-				if !strings.Contains(w.Body.String(), "模拟 OIDC") && !strings.Contains(w.Body.String(), "mock") {
-					t.Fatalf("拒绝原因应明确指向 mock 配置: %s", w.Body.String())
-				}
-				if strings.Contains(w.Body.String(), "task_id") {
-					t.Fatalf("拒绝导入不得创建异步任务: %s", w.Body.String())
-				}
-				after := serverSystemConfigSnapshot(t, srv.store)
-				if !reflect.DeepEqual(before, after) {
-					t.Fatalf("拒绝导入后不得写库:\nbefore=%v\nafter=%v", before, after)
-				}
-			})
-		}
 	}
 }

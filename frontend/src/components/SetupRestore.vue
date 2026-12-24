@@ -255,7 +255,8 @@ onBeforeUnmount(() => {
       <template v-if="!status">
         <Alert v-if="!secureEntry" type="warning" show-icon message="请切换到此站点的 HTTPS 入口后输入操作码。" />
         <Alert v-if="availability !== undefined" :type="availability ? 'info' : 'warning'" show-icon
-               :message="availability ? '恢复窗口已开启' : '当前没有可用的恢复窗口'" />
+               :message="availability ? '恢复窗口已开启' : '当前没有可用的恢复窗口'"
+               :description="availability ? undefined : '请由部署者检查开窗命令的返回结果。若提示目标数据冲突，请核对所列目录或改用空数据卷。'" />
         <p class="text-sm text-text-secondary break-words">
           在空白 Production 目标通过同源 HTTPS 访问。部署者以服务用户执行 <code>server restore open</code>，
           然后输入一次性操作码。找回同一操作时，执行 <code>server restore reauthorize</code> 并输入新的操作码。
@@ -276,7 +277,9 @@ onBeforeUnmount(() => {
           <input id="restore-file" ref="fileInput" type="file" accept=".vpnbackup,application/octet-stream"
                  class="block w-full text-sm" :disabled="!!busy" @change="selectFile" />
           <Alert v-if="fileTooLarge" type="error" show-icon message="文件超过当前目标的上传上限" />
-          <Alert v-else-if="envelope === null" type="error" show-icon message="无法识别整站备份文件头，请选择 .vpnbackup 文件" />
+          <Alert v-else-if="envelope === null" type="error" show-icon
+                 message="无法识别整站备份文件头，请选择 .vpnbackup 文件"
+                 description="持有旧版备份时，请在原版本恢复可用站点，再升级并生成新版备份。" />
           <div v-if="envelope === 'age-v1'">
             <label for="restore-file-password" class="block mb-1">备份文件密码</label>
             <Input.Password id="restore-file-password" v-model:value="password" autocomplete="off" :disabled="!!busy" />

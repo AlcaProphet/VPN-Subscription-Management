@@ -89,7 +89,7 @@ Setup 完成且站点处于基础模式时，已启用的登录成员可按展�
 - 用户于 2026-11-30 确认 V.PS Service ID 在全平台唯一。账号引用用于选择采集凭据，同一 V.PS Service ID 在站内只能绑定一次，唯一约束跨 V.PS 账号生效。[旧版唯一约束](backend/migrations/0003_provider_traffic_hosts.sql)
 - 最新结果以主机 ID 为主键。一次失败只写最近尝试状态，成功时覆盖同一行的数值和采集时间。保存的样本绑定到当前修订。最终发布在既有短写事务中复核模式、开关、主机和账号修订，网络请求在事务外完成。读取通过一次一致的站内查询确认首页权限和展示开关，再投影匹配的快照。[现有结果发布边界](backend/internal/providertraffic/service.go#L417)
 - 账号续期的内存缓存和串行锁按账号 ID 隔离，缓存复用和轮换落库同时校验账号修订。一个账号的等待者应避免占满平台的出站槽位。成功收到的新 Refresh Token 沿用现有独立提交时限，提交后再检查目标主机是否还能继续采集。管理员换证只使目标账号及其主机的旧结果和缓存失效。[现有续期顺序](backend/internal/providertraffic/collector.go#L645) · [续期提交时限](backend/internal/providertraffic/token.go#L11)
-- 前向迁移保留既有主机 ID、显示配置和凭据密文。存在旧 V.PS 凭据时建立一个迁移账号，即使旧库还没有 V.PS 主机也保留。删除有主机引用的账号返回冲突，删除主机级联清除其快照。配置覆盖和一键清空沿用删除功能设置根的入口，整库备份继续包含关联表。[现有迁移](backend/migrations/0003_provider_traffic_hosts.sql) · [配置覆盖](backend/internal/config/export.go#L796) · [清空](backend/internal/dataclear/dataclear.go#L65) · [整库备份](backend/internal/backup/backup.go#L31)
+- 前向迁移保留既有主机 ID、显示配置和凭据密文。存在旧 V.PS 凭据时建立一个迁移账号，即使旧库还没有 V.PS 主机也保留。删除有主机引用的账号返回冲突，删除主机级联清除其快照。配置覆盖和一键清空沿用删除功能设置根的入口，整库备份继续包含关联表。[现有迁移](backend/migrations/0003_provider_traffic_hosts.sql) · [配置覆盖](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/config/export.go#L796) · [清空](backend/internal/dataclear/dataclear.go#L65) · [整库备份](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/backup/backup.go#L31)
 - 以内存 SQLite 原型验证了同平台账号外键、凭据归属互斥、禁止删除仍有绑定的账号、删除主机清理快照和删除设置根清理所有相关记录。在账号表与主机表两种创建顺序下均通过外键检查。该试验验证关系设计，仓库迁移仍需在 Go 驱动和真实旧库结构上验收。
 
 ### 6.3 周期保存与接口兼容
@@ -151,7 +151,7 @@ SQLite 在主机绑定修订变更时通过触发器清理旧快照。重命名�
 
 升级沿用现有数据卷和版本化迁移。若保留旧追踪数据的方案在发布前被证明无法处理某种旧状态，可以在隔离副本上核对仅重置追踪的方案。该方案只清除 `provider_traffic_settings`、主机、账号和结果相关数据，使采集与首页展示恢复默认关闭，管理员随后手动重绑。正常迁移出错时整笔回滚，保留原库状态，定位错误后再决定处理方式。已发布的迁移版本继续按现有规则追加，避免同一版本有两份内容。
 
-其他业务的验收要求是原有表数据与结构一致，包括 `system_config`、签名密钥、认证和邮件配置、用户与分组、订阅和规则、用户流量记录，以及 `contents/`、`public/` 下的文件。升级前保存整库备份。现有配置导入会替换系统配置，一键清空和应急重新初始化会删除业务数据，因此这几个入口不用于本次升级或追踪重置。[配置导入](backend/internal/config/export.go#L267) · [整站清空](backend/internal/dataclear/dataclear.go#L49)
+其他业务的验收要求是原有表数据与结构一致，包括 `system_config`、签名密钥、认证和邮件配置、用户与分组、订阅和规则、用户流量记录，以及 `contents/`、`public/` 下的文件。升级前保存整库备份。现有配置导入会替换系统配置，一键清空和应急重新初始化会删除业务数据，因此这几个入口不用于本次升级或追踪重置。[配置导入](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/config/export.go#L267) · [整站清空](backend/internal/dataclear/dataclear.go#L49)
 
 ### 7.4 写入、采集与并发
 

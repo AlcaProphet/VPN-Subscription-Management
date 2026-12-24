@@ -69,7 +69,7 @@ func NewService(st *store.Store, lg *slog.Logger) *Service {
 	return &Service{store: st, log: lg}
 }
 
-// CheckProductionOIDC 与配置导入共用模拟提供方判定，备用配置也按键存在性检查。
+// CheckProductionOIDC 拒绝候选库中的模拟提供方及备用模拟配置键（含空值）。
 func (s *Service) CheckProductionOIDC(ctx context.Context) error {
 	present, err := s.Exists(ctx, "oidc_params_mock")
 	if err != nil {
@@ -83,6 +83,16 @@ func (s *Service) CheckProductionOIDC(ctx context.Context) error {
 		return fmt.Errorf("%w: 候选 Production 库包含模拟 OIDC 配置（%s）", ErrMockModeRestricted, key)
 	}
 	return nil
+}
+
+func productionMockKey(provider string, mockPresent bool) string {
+	if strings.TrimSpace(provider) == "mock" {
+		return "oidc_provider_type"
+	}
+	if mockPresent {
+		return "oidc_params_mock"
+	}
+	return ""
 }
 
 // Get 读取配置；未设置返回空串，调用方自行判定

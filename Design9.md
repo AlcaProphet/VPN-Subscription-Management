@@ -1,6 +1,6 @@
 # Design9.md — 整站备份、定时备份与 Setup 恢复
 
-> 2026-12-04，v1.14。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～12 已通过本地验收，涵盖恢复与接管、手动备份发布、私有索引和原生下载，以及定时计划、去重和保留。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
+> 2026-12-24，v1.15。用户已确认在线与维护快照、手动与定时备份可选加密、Cron 和按天保留、Setup 恢复及后台任务接管。Build44 Step 0～14 已通过本地验收，涵盖整站备份与恢复、定时计划、旧入口退役，以及清空与应急重初始化时保留私有档案。工程证据见 [Build44.md](Build44.md)，专项状态见 [ExportRelated1.md](ExportRelated1.md)，早期候选见 [Design5 §一～§六](docs/reports/Design/Design5.md#一背景与现状差距)。
 
 ## 一、入口与用户流程
 
@@ -28,7 +28,7 @@
 
 ## 三、备份生成与文件格式
 
-1. 手动和定时任务共用一致性快照。在私有工作区准备数据库与文件副本，释放业务协调后再打包。SQLite 使用独立 `mode=ro` 源连接执行 `VACUUM INTO`，允许该语句创建工作区副本。候选预检连接按 §4.2 单独收紧。快照失败即终止。文件变更协调必须包含事务提交后的文件回收。在线与维护策略见 §八，禁止在运行中降级为直接复制 SQLite 主文件。[现有快照服务](backend/internal/backup/backup.go#L30) · [SQLite VACUUM INTO](https://sqlite.org/lang_vacuum.html) · [SQLite WAL](https://sqlite.org/wal.html)
+1. 手动和定时任务共用一致性快照。在私有工作区准备数据库与文件副本，释放业务协调后再打包。SQLite 使用独立 `mode=ro` 源连接执行 `VACUUM INTO`，允许该语句创建工作区副本。候选预检连接按 §4.2 单独收紧。快照失败即终止。文件变更协调必须包含事务提交后的文件回收。在线与维护策略见 §八，禁止在运行中降级为直接复制 SQLite 主文件。[现有快照服务](backend/internal/backup/snapshot.go) · [SQLite VACUUM INTO](https://sqlite.org/lang_vacuum.html) · [SQLite WAL](https://sqlite.org/wal.html)
 2. 每份 `.vpnbackup` 含一个 gzip 成员，内含一个 tar 归档。加密包在外层使用标准 age v1 的 scrypt 密码派生及认证加密，明文包直接存放同一归档。Setup 依据外层标识识别格式，且校验清单中的封装类型与外层一致。`manifest.json` 为首条目，记录归档版本、封装类型、来源环境、应用版本、数据库迁移版本、快照时间、规范相对路径及每个文件的长度和 SHA-256。后续条目只允许 `app.db`、`contents/` 和 `public/` 的声明范围。导出来源取自运行进程，恢复时与库内配置交叉核验。来源、哈希和备份密码用于兼容性、完整性或解密，目标操作授权按 §4.1 独立校验。[age v1 规范](https://age-encryption.org/v1) · [Go age API](https://pkg.go.dev/filippo.io/age)
 3. 手动导出与 Setup 输入的密码只在当前操作中使用。启用定时加密后，可选的专用密码按现有敏感配置规则加密保存，管理端仅返回是否已设置。两种产物均须完整生成并关闭写入后才可下载。管理端生成、状态、下载与删除均使用现有会话和实时管理员校验。浏览器原生下载的认证见 §八，响应使用 `Cache-Control: no-store`。
 4. 上传、压缩、加密和文件落盘以流式处理。文件大小由 Setup 下发当前可用上限并在前端预检，服务端独立限制实际接收字节、解包后的总量、条目数和元数据体积，按目标卷可用空间预留工作与回滚容量。新入口可容纳现有的 300 MiB 安装包及实测的多文件集合。备份和恢复共用首版归档限制，超出上限时保留业务数据及已有产物并反馈原因。Setup 恢复沿用 IP 限流思路，同时限制同一实例的并发恢复和 scrypt 最大工作因子。上线部署文档和验收包含代理上传上限及超时。[Step 0 实测与施工参数](Build44.md#61-step-0-验收记录2026-12-02) · [当前请求限制](backend/internal/server/hardening.go#L27)
@@ -52,7 +52,7 @@
 ### 4.2 隔离验证与候选数据
 
 1. 将文件解密、解包到与 `DATA_DIR` 同一文件系统的独立私有工作区。完成 §三的全部归档检查后，以独立只读、关闭 trusted schema 和扩展加载的 SQLite 连接检查数据库。连接初始化后，按文件和时间预算先运行 `integrity_check`。根据清单和 `schema_migrations` 确认受支持的迁移前缀，再按本程序从同一前缀生成的参考库比对实际表、列类型与默认值、主外键、约束、索引及其条件、视图、触发器。缺失、额外或被替换的对象均拒绝。比较保留定义语义，忽略页号等物理差异。归档库中的定义仅用作比较输入，迁移只从目标程序内嵌内容加载。结构校验通过后执行 `foreign_key_check` 和领域校验，前向迁移后再验目标 schema 和领域引用。[SQLite 文件安全指南](https://sqlite.org/security.html#untrusted_sqlite_database_files) · [SQLite schema 定义](https://sqlite.org/schematab.html) · [现有迁移器](backend/internal/store/store.go#L80)
-2. 核对归档来自已配置的 Production 数据，校验版本归属、当前版本指针、`versions.file_path`、安装包、站点资源引用和关键密文，检查至少一条原活跃管理员的登录路径。拒绝非 Production 来源、`oidc_provider_type=mock` 及任何 `oidc_params_mock` 键，包括空值。遇到更高且不支持的版本时提示升级目标镜像。遇到不兼容的高级领域数据时整次拒绝并列明领域和非敏感标识。[现有 Production mock 校验](backend/internal/config/export.go#L662)
+2. 核对归档来自已配置的 Production 数据，校验版本归属、当前版本指针、`versions.file_path`、安装包、站点资源引用和关键密文，检查至少一条原活跃管理员的登录路径。拒绝非 Production 来源、`oidc_provider_type=mock` 及任何 `oidc_params_mock` 键，包括空值。遇到更高且不支持的版本时提示升级目标镜像。遇到不兼容的高级领域数据时整次拒绝并列明领域和非敏感标识。[现有 Production mock 校验](backend/internal/config/config.go#L72)
 3. 在候选数据上完成迁移、地址变更、短期认证清理、独立会话上下文生成、版本指针重建和待接管标记。候选站点只开放本次恢复所需的控制与登录验证入口。管理员只能通过 OIDC 登录时，先按 §五完成原活跃管理员真实登录验证，再进入切换。上传中断、预检失败或登录验证失败留在 Setup，允许在操作权限有效时修正后重试或取消。错误响应区分可操作的模式、版本、容量、冲突和地址问题，文件损坏与密码错误使用统一提示。
 
 Step 5 以 SQLite 保存的对象类型、名称、归属及 DDL 为结构合同，保留标识和字面值的原始边界。参考模式由目标内嵌迁移生成。只读预检识别管理员的本地及 OIDC 静态登录路径，若现有站点或回调地址需要修正，将状态交给候选准备流程。候选失败即清理该工作区。[Build44 Step 5 验收](Build44.md#67-step-5-执行记录2026-12-03)
@@ -89,12 +89,12 @@ Step 5 以 SQLite 保存的对象类型、名称、归属及 DDL 为结构合同
 
 | 模块 | 当前代码与实施影响 |
 | --- | --- |
-| 备份生成与文件写入 | Build44 Step 3 的快照服务在私有工作区固定独立 SQLite 副本及其声明的受管文件，随后释放业务暂停。版本驱逐、安装包删除、用户个人订阅清理、整站清空和站点图标的写库及文件收尾共用准入。旧下载从固定副本生成 tar.gz。新控制面在归档及加密层成功结束后交付产物。[快照服务](backend/internal/backup/snapshot.go) · [旧下载](backend/internal/backup/backup.go) |
+| 备份生成与文件写入 | Build44 Step 3 的快照服务在私有工作区固定独立 SQLite 副本及其声明的受管文件，随后释放业务暂停。版本驱逐、安装包删除、用户个人订阅清理、整站清空和站点图标的写库及文件收尾共用准入。整站备份在归档及封装成功结束后交付产物。[快照服务](backend/internal/backup/snapshot.go) · [归档](backend/internal/backup/archive.go) |
 | Setup 准入与初始化互斥 | `IsConfigured` 读取配置标记，快速开始和 OIDC Setup 会创建默认组、平台与配置。首账号注册也会写入目标库。恢复窗口关闭上述入口准入，并在提交前核对首次启动或清空后空库的数据库和文件状态。正常的新站初始化继续调用 `SeedPresetsTx`。恢复流程沿用归档中的组、平台和用户。[Setup 服务](backend/internal/setup/setup.go#L33) · [首账号注册](backend/internal/user/user.go#L102) · [内置代理组](backend/migrations/0001_initial_schema.sql#L426) · [运行模式记录](backend/cmd/server/main.go#L79) |
 | 服务生命周期与恢复记录 | 当前 `main` 先打开业务库再装配服务，正常 `/health` 路由固定返回 200，通用任务注册表保存在内存。需在打开业务库前接入持久恢复记录，并在切换时停止旧实例的写入、关闭 SQLite 连接、处理 WAL/SHM、重开数据和检查业务就绪。Setup 通过恢复记录查询跨重启的最终结果。现有 `StartupCheck` 对部分版本归属或指针错误只记录日志或跳过，恢复预检须严格核对相关文件与业务引用。[启动入口](backend/cmd/server/main.go#L48) · [服务退出](backend/internal/server/server.go#L606) · [URL 健康检查](backend/internal/server/health.go#L11) · [任务注册表](backend/internal/tasks/registry.go#L38) · [版本自检](backend/internal/version/version.go#L571) |
 | 资料、下载与登录会话 | 全量快照和引用文件承载全部用户资料与个人订阅。预检在 SQLite 外键检查外核对 `users.group_id`、多类版本归属及 Token 关联。普通登录的 `Issue`、OIDC 事务内的 `IssueTx` 和 `Parse` 当前直接使用 `signing_key`，三条路径均需接入新的会话签名上下文。业务密文继续使用快照中的原密钥，长期下载沿用现有 Token 解析。换域名复用现有地址校验和回调推导，在隔离库应用地址变更。[用户及版本表](backend/migrations/0001_initial_schema.sql) · [下载解析](backend/internal/download/download.go#L64) · [会话服务](backend/internal/auth/auth.go#L115) · [OIDC 签发](backend/internal/oidc/ticket.go#L76) · [地址解析](backend/internal/config/oidc_url.go#L44) |
 | 后台任务与现有读接口 | 流量采集在 `Start` 排首轮，配置更新也能触发，手动采集另有提交入口。素材池定时和手动同步都调用 `SubmitSync`，启动程序和 HTTP 服务各自装配了素材池服务。Xray 除定时和手动接口外，还由节点、用户启停、换组或审批触发同步。接管状态须在各触发路径生效。首页通过 SQLite 读取云平台最近成功读数，可以沿用现有查询。[流量启动与配置触发](backend/internal/providertraffic/collector.go#L171) · [手动采集](backend/internal/providertraffic/task.go#L36) · [素材池定时触发](backend/internal/cron/pool.go#L124) · [素材池手动触发](backend/internal/server/pool.go#L318) · [Xray 手动入口](backend/internal/server/xray.go#L20) · [Xray 用户联动](backend/internal/server/server.go#L288) · [首页快照](backend/internal/providertraffic/snapshot.go#L33) |
-| HTTP、前端与旧入口退役 | 旧导入读取完整 `[]byte`，文件上限 20 MiB，管理页把备份转成 `Blob` 后下载，HTTP 客户端默认超时 15 秒。新入口要覆盖流式上传、浏览器下载、专用大小和超时规则、进度与跨重启状态。新导出保留会话和实时管理员校验。退役旧接口和 Xray 导入后处理时，保留 Production mock、地址及邮件模板校验的可复用部分。`isRequestBodyTooLarge` 仍由 OpenVPN 解析调用。发布时同步 README 的备份、迁移和回退说明。[旧路由](backend/internal/server/settings_ops.go#L29) · [旧导入限额](backend/internal/server/hardening.go#L27) · [旧导入装配](backend/internal/server/server.go#L404) · [OpenVPN 解析](backend/internal/server/node.go#L25) · [请求客户端](frontend/src/api/request.ts#L8) · [管理设置页](frontend/src/views/admin/SettingsView.vue#L717) · [Setup 页面](frontend/src/views/SetupView.vue#L65) · [README 备份与升级](README.md#备份与升级) |
+| HTTP、前端与旧入口退役 | 旧导入读取完整 `[]byte`，文件上限 20 MiB，管理页把备份转成 `Blob` 后下载，HTTP 客户端默认超时 15 秒。新入口要覆盖流式上传、浏览器下载、专用大小和超时规则、进度与跨重启状态。新导出保留会话和实时管理员校验。退役旧接口和 Xray 导入后处理时，保留 Production mock、地址及邮件模板校验的可复用部分。`isRequestBodyTooLarge` 仍由 OpenVPN 解析调用。发布时同步 README 的备份、迁移和回退说明。[旧路由](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/server/settings_ops.go#L29) · [旧导入限额](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/server/hardening.go#L27) · [旧导入装配](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/server/server.go#L457) · [OpenVPN 解析](backend/internal/server/node.go#L25) · [请求客户端](frontend/src/api/request.ts#L8) · [管理设置页](frontend/src/views/admin/SettingsView.vue#L717) · [Setup 页面](frontend/src/views/SetupView.vue#L65) · [README 备份与升级](README.md#备份与升级) |
 
 ### 6.2 新功能验收
 
@@ -157,7 +157,7 @@ npm test -- tests/settings-view.spec.ts tests/import-limit.spec.ts tests/import-
 | 仅有旧配置 `.enc` | 仍只有旧配置级范围，无法补齐账号、业务文件和下载数据。已被 JSON 替换的密钥字节无法由该文件还原。需要原站或可用的整库／完整数据卷副本才能进行整站迁移。 |
 | 旧站升级失败或需降级 | 用升级前的完整副本与匹配镜像复建独立卷，先隔离自动任务，核对启动、登录、订阅及文件，确认后再切换接入和后台任务。降级流程禁止把已由新版迁移或已从 `.vpnbackup` 恢复的数据卷直接交给旧镜像，旧实现可能无法读取 schema，或忽略新会话签名上下文和接管标记。发布验收记录实际回退的镜像、卷独立性、恢复时点及外部任务状态。Setup 恢复切换失败另按 §4.3 处理。 |
 
-发布时同步 README 的旧包退役、原地升级、独立卷回退及 V.PS 凭据可能需要重绑的说明。回退目标恢复到升级前副本的时间点。[现有回退说明](README.md#回退与流量追踪恢复) · [旧配置导出范围](backend/internal/config/export.go#L73) · [旧会话签名路径](backend/internal/auth/auth.go#L134)
+README 记录旧包退役、原地升级、独立卷回退及 V.PS 凭据可能需要重绑的步骤。回退目标恢复到升级前副本的时间点。[现有回退说明](README.md#旧文件回退与流量追踪恢复) · [旧配置导出范围](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/config/export.go#L73) · [旧会话签名路径](backend/internal/auth/auth.go#L134)
 
 ## 八、在线快照、导出界面与定时备份
 
@@ -218,3 +218,4 @@ npm test -- tests/settings-view.spec.ts tests/import-limit.spec.ts tests/import-
 | v1.12 | 2026-12-04 | 同步持久切换验收、带前缀的正式 OIDC 换票和批量审批的接管回执。 |
 | v1.13 | 2026-12-04 | 同步 Step 11 手动备份私有发布、历史索引和 HTTPS 浏览器下载合同。 |
 | v1.14 | 2026-12-04 | 同步 Step 12 定时备份时区交付、计划代次及保留范围。 |
+| v1.15 | 2026-12-24 | 同步 Step 13 界面及 Step 14 退役范围、部署文档和现行实现引用。 |

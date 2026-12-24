@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"vpn-sub/internal/dataclear"
+
 	"github.com/google/uuid"
 )
 
@@ -61,9 +63,6 @@ func TestJobKeepsSnapshotSlotAndPublishesAfterSync(t *testing.T) {
 	}
 	if _, err := jobs.Submit(req); !errors.Is(err, ErrBusy) {
 		t.Fatalf("重复提交未被拦截: %v", err)
-	}
-	if err := svc.CreateBackup(t.Context(), io.Discard); !errors.Is(err, ErrBusy) {
-		t.Fatalf("旧入口未共享唯一作业槽: %v", err)
 	}
 	current, err := jobs.Job(t.Context(), accepted.ID)
 	mustBackup(t, err)
@@ -276,5 +275,34 @@ func TestJobRechecksPublishReserveWithoutTouchingEarlierArtifact(t *testing.T) {
 				t.Fatalf("发布空间不足仍创建了最终产物: %v", err)
 			}
 		})
+	}
+}
+
+func TestClearAllDuringPrivateArchiveAndDownload(t *testing.T) {
+	st, svc, dir := newTestBackup(t)
+	ctx := t.Context()
+	jobs := NewJobs(svc, "")
+	job, err := jobs.Submit(JobRequest{Mode: Online, Envelope: PlainGzip})
+	mustBackup(t, err)
+	waitBackupJob(t, svc)
+	artifact, file, release, err := jobs.OpenDownload(ctx, job.ID)
+	mustBackup(t, err)
+	defer func() { mustBackup(t, release()) }()
+
+	var temporary string
+	mustBackup(t, svc.WithArchive(ctx, Online, "", "test", PlainGzip, "",
+		func(ctx context.Context, _ Manifest, name string) error {
+			temporary = name
+			if err := dataclear.NewService(st, dir, svc.log).ClearAll(ctx, dataclear.ConfirmWordReset); err != nil {
+				return err
+			}
+			_, err := os.Stat(name)
+			return err
+		}))
+	if _, err := os.Stat(temporary); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("归档回调退出后仍有临时文件: %v", err)
+	}
+	if size, err := io.Copy(io.Discard, file); err != nil || size != artifact.Size {
+		t.Fatalf("清空中断了已有下载: %d / %d，%v", size, artifact.Size, err)
 	}
 }

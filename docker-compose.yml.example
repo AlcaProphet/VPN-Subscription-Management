@@ -9,13 +9,15 @@ services:
     # 本地构建方式（开发调试）：注释掉上面 image 行，取消下行注释
     # build: .
     # ====== 接入方式二选一（Design1 §7.1）======
-    # 方式 A（推荐，公网部署）：仅绑回环，由外部反代承担 TLS 与域名接入（OIDC 回调要求 HTTPS 域名）
+    # 方式 A（推荐，公网部署）：仅绑回环，由外部反代承担 TLS（OIDC、备份下载和 Setup 恢复使用 HTTPS）
     ports:
       - "127.0.0.1:8080:8080"
     # 方式 B（局域网直连）：注释掉上面一行，改用下面一行（注意 HTTP 明文风险，仅限可信内网）
     #   - "8080:8080"
     volumes:
-      - vpn-data:/data          # 单一数据卷：数据库 + 内容文件 + /public 资源（唯一持久化载体）
+      - vpn-data:/data          # 数据库、业务内容、公开资源、同卷 .restore 与默认私有 .backups
+      # 可选独立归档挂载，预先将目录设为应用 UID/GID 所有及 0700 权限；.restore 留在业务卷。
+      # - ./vpn-backups:/data/.backups
       # 宿主机目录可改用 ./vpn-data:/data；镜像入口准备目录后以非 root 身份启动。
       # 普通用户目录采用目录 UID/GID；root 目录将目录自身交给 app（10001:10001）。
       # 空的旧 100:101 目录自动纠正；已有文件权限冲突见日志。
@@ -31,7 +33,8 @@ services:
       TRUST_PROXY: auto
       # TRUST_PROXY_CIDRS: "173.245.48.0/20,103.21.244.0/22"  # 以厂商最新回源段为准
       # 应急恢复（Design1 §3.8）：管理员密码救援时取消下行注释并重启容器；
-      # 一次性操作码见 docker compose logs vpn-sub | grep 操作码；完成后移除变量并重启恢复正常服务
+      # 一次性操作码见 docker compose logs vpn-sub | grep 操作码；完成后移除变量并复建服务。
+      # Setup 整站恢复另用 docker compose exec --user 10001:10001 vpn-sub /server restore open。
       # RESET_ADMIN_PASSWORD: "1"
     restart: unless-stopped
     healthcheck:

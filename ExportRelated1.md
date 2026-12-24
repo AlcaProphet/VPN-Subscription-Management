@@ -1,6 +1,6 @@
 # ExportRelated1.md — 整站备份、恢复与 R31-01 跟踪
 
-> **当前状态**　2026-12-24，Build44 Step 0～13 已完成本地验收。两种封装均通过隔离浏览器下载、Setup 恢复、原账号登录和接管。R31-01 保持开放。 [Design9.md](Design9.md) · [Build44 Step 13 验收](Build44.md#616-step-13-执行记录2026-12-24)
+> **当前状态**　2026-12-24，Build44 Step 0～14 已完成本地验收。两种封装均通过隔离浏览器往返，四条旧接口已退役，清空和应急保留私有备份与索引。R31-01 保持开放，联合验收及正式问题结论由 Step 15～16 跟踪。 [Design9.md](Design9.md) · [Build44 Step 14 验收](Build44.md#617-step-14-执行记录2026-12-24)
 > **关联记录**　[AGENTS.md](AGENTS.md)、[TODOLIST.md](TODOLIST.md)、[Design5.md](docs/reports/Design/Design5.md)、[Build43.md](Build43.md)、[Issue17.md](docs/reports/Issue/Issue17.md)。
 
 ---
@@ -9,19 +9,19 @@
 
 ### R31-01 signing_key 经 JSON 导出损坏（高）
 
-- **现象与根因**　`EnsureSigningKey` 和 `EnsureSigningKeyTx` 将生成的 32 字节随机密钥作为原始 `string` 落库。旧导出把 `system_config` map 交给 `json.Marshal`，Go 将其中的非法 UTF-8 字节替换为 `U+FFFD`，致使导出密钥与原值不同。[签名密钥生成](backend/internal/config/config.go#L412) · [导出序列化](backend/internal/config/export.go#L208) · [Go JSON 字符串处理](https://pkg.go.dev/encoding/json#InvalidUTF8Error)
-- **影响与旧导入行为**　被替换的密钥无法解开原 OIDC Client Secret、SMTP 密码、节点或独立账号等依赖原密钥的密文。已有受保护业务密文的目标会触发密钥变更检查并拒绝导入。关闭本地登录时，OIDC 可用性预检可在解密 Secret 失败处分支拒绝。允许本地登录时，认证可用性预检会提前返回成功，后续能否导入还取决于目标库的密钥变更检查和其他校验。[密钥变更检查](backend/internal/config/export.go#L611) · [认证可用性检查](backend/internal/config/export.go#L694)
+- **现象与根因**　`EnsureSigningKey` 和 `EnsureSigningKeyTx` 将生成的 32 字节随机密钥作为原始 `string` 落库。旧导出把 `system_config` map 交给 `json.Marshal`，Go 将其中的非法 UTF-8 字节替换为 `U+FFFD`，致使导出密钥与原值不同。[签名密钥生成](backend/internal/config/config.go#L412) · [导出序列化](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/config/export.go#L208) · [Go JSON 字符串处理](https://pkg.go.dev/encoding/json#InvalidUTF8Error)
+- **影响与旧导入行为**　被替换的密钥无法解开原 OIDC Client Secret、SMTP 密码、节点或独立账号等依赖原密钥的密文。已有受保护业务密文的目标会触发密钥变更检查并拒绝导入。关闭本地登录时，OIDC 可用性预检可在解密 Secret 失败处分支拒绝。允许本地登录时，认证可用性预检会提前返回成功，后续能否导入还取决于目标库的密钥变更检查和其他校验。[密钥变更检查](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/config/export.go#L662) · [认证可用性检查](https://github.com/AlcaProphet/VPN-Subscription-Management/blob/a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b/backend/internal/config/export.go#L741)
 - **核验证据**　2026-12-01，原定向样本含非法 UTF-8 字节和 NUL，旧 JSON 往返从 32 字节变为 58 字节。独立审核及文档修订复验使用现行 `Export` 和旧包解包链路，两个独立的 32 字节随机样本分别变为 54 和 62 字节，业务密文均无法解密。使用独立只读连接取得的 `VACUUM INTO` 与 Online Backup 副本均逐字节保留原密钥和业务密文，且可重新解密。结果只验证现有路径与字节保留能力。[Design9 基线验证](Design9.md#63-当前代码基线验证)
 - **修复路径**　明文和密码加密两种整站文件都封装同一 SQLite 快照，原密钥和依赖它的业务密文一起恢复。按用户确认，退役旧配置 `.enc` 和旧 `tar.gz` 备份入口。曾受损的旧文件无法恢复丢失的原始字节，可用的源站应升级后重新导出。
 - **回归边界**　对照已验收的邮件模板、OIDC 和历史加密渲染计划，验证业务配置仍可读取。核验原密钥、节点、独立账号、SMTP、云服务商和定时备份密码密文。确认新会话和长期下载 Token 按各自合同生效。[Design9 验收](Design9.md#62-新功能验收) · [邮件模板验收](docs/reports/Build/Build28.md)
-- **状态**　已确定方案，保留开放，待新流程完成工程和隔离验收并退役旧入口。
+- **状态**　旧入口已在候选镜像退役。R31-01 继续开放，待 Step 15 核验双封装完整数据矩阵，由 Step 16 同步正式结论。 [Build44 Step 14 验收](Build44.md#617-step-14-执行记录2026-12-24)
 
 ## 二、整站备份与初始化恢复
 
 - **已确认流程**　Production 管理端创建单个整站文件，可选密码加密或明文。部署者显式开启空白目标的恢复窗口，并用一次性操作码授权。换域名可调整站点地址与回调。原管理员仅能用 OIDC 登录时，须在候选站点真实登录成功后才允许提交。正式用户按原账号登录，管理员接管后后台任务按原开关运行。[Design9 用户流程](Design9.md#一入口与用户流程) · [地址与接管](Design9.md#五地址调整与后台任务接管)
 - **用户数据必验**　全部用户记录及其关联数据须随同一个备份文件恢复，包括原密码哈希或 OIDC 绑定、角色、状态和分组、个人订阅及版本内容、原下载 Token、用户流量、配额与到期时间。隔离验收须验证原账号登录和个人订阅下载归属。[Design9 数据合同](Design9.md#二数据合同) · [Design9 验收](Design9.md#六影响范围与验收)
 - **基线证据**　Build43 Step 6 在隔离容器通过 SQLite 快照、内容文件、明文外层旧归档、`0003 → 0004` 升级和旧库回退验证，包含云服务商凭据与快照读数。现有归档的 SQLite 快照与文件遍历分开执行，恢复依赖手工装入数据卷。新方案增加一致性协调、可选加密、Setup 隔离预检、可回滚切换和后台接管。[Build43 验收记录](Build43.md#step-6-验收记录2026-12-01)
-- **用户数据基线抽查**　2026-12-01，在临时库使用现有 `CreateBackup` 导出合成用户并从归档打开快照与个人订阅文件。原密码可验证，管理员和成员角色、待审批及禁用限制、OIDC 身份绑定值、组归属、配额、到期时间和流量记录均保留。原 Token 可解析到原用户的当前订阅，历史版本内容一致。新 Setup 双封装浏览器往返见 Step 13，完整用户数据矩阵由 Step 15 联合验收。 [Build44 Step 13 验收](Build44.md#616-step-13-执行记录2026-12-24)
+- **用户数据基线抽查**　2026-12-01，在临时库使用旧版 `CreateBackup` 导出合成用户并从归档打开快照与个人订阅文件。原密码可验证，管理员和成员角色、待审批及禁用限制、OIDC 身份绑定值、组归属、配额、到期时间和流量记录均保留。原 Token 可解析到原用户的当前订阅，历史版本内容一致。新 Setup 双封装浏览器往返见 Step 13，完整用户数据矩阵由 Step 15 联合验收。 [Build44 Step 13 验收](Build44.md#616-step-13-执行记录2026-12-24)
 - **恢复门槛与提交**　区分首次空库、清空后空库、已配置但无用户和留有业务文件的目标。校验归档各层结束、实际 SQLite schema、受管公开资源和 Production/mock 边界。同卷切换按持久阶段恢复或回滚，提交完成且业务数据就绪后才开放业务。[Design9 恢复校验](Design9.md#四setup-校验切换与回滚)
 - **基础模式兼容与接管**　保留账号、长期 Token、下载合同、版本、节点与素材、云服务商凭据、最近成功读数及主机和账号的显式顺序。高级数据不兼容时整次拒绝。接管前需要联动远端的操作在本地提交前暂缓，管理员接管后重试。[历史设计与兼容判定](Design9.md#七历史设计与基础模式兼容) · [地址与接管](Design9.md#五地址调整与后台任务接管)
 - **备份操作**　默认在线并提供维护快照。定时备份使用在线快照、5 段 Cron 和按天保留。夏令时回拨的同一本地分钟只执行一次。两种包均保留定时密码密文，导出界面说明可解开其他同密码备份的影响。默认卷和可选的独立挂载均需核验预留空间，失败保留已有备份。清空和应急重新初始化保留站内备份。[快照、界面与定时设计](Design9.md#八在线快照导出界面与定时备份)
@@ -51,3 +51,4 @@
 | v1.10 | 2026-12-04 | 同步 Build44 Step 11 的本地状态及私有备份交付验收入口。 |
 | v1.11 | 2026-12-04 | 同步 Build44 Step 12 的本地状态及定时计划与恢复接管验收入口。 |
 | v1.12 | 2026-12-24 | 同步 Build44 Step 13 的整站备份和 Setup 恢复界面验收。 |
+| v1.13 | 2026-12-24 | 同步 Build44 Step 14 的旧入口退役、清空与应急验收及部署说明。 |

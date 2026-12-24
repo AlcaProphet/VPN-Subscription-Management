@@ -283,9 +283,11 @@ func TestReinitializeSQLPath(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dataDir, "contents"), 0o755); err != nil {
 		t.Fatalf("建目录失败: %v", err)
 	}
+	assertBackups := seedPrivateBackups(t, dataDir)
 	if err := svc.Reinitialize(ctx); err != nil {
 		t.Fatalf("重新初始化失败: %v", err)
 	}
+	assertBackups()
 	var n int
 	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
 		t.Fatalf("查询失败: %v", err)
@@ -303,20 +305,50 @@ func TestReinitializeFilePath(t *testing.T) {
 	_, svc, dataDir := newTestEmergency(t, TriggerDBCorrupt, false)
 	ctx := context.Background()
 	dbPath := filepath.Join(dataDir, "test.db")
-	if err := os.WriteFile(dbPath, []byte("corrupted"), 0o644); err != nil {
-		t.Fatalf("写损坏库文件失败: %v", err)
+	suffixes := []string{"", "-wal", "-shm", "-journal"}
+	for _, suffix := range suffixes {
+		if err := os.WriteFile(dbPath+suffix, []byte("corrupted"), 0o600); err != nil {
+			t.Fatalf("写损坏库文件失败: %v", err)
+		}
 	}
 	if err := os.MkdirAll(filepath.Join(dataDir, "public"), 0o755); err != nil {
 		t.Fatalf("建目录失败: %v", err)
 	}
+	assertBackups := seedPrivateBackups(t, dataDir)
 	if err := svc.Reinitialize(ctx); err != nil {
 		t.Fatalf("重新初始化失败: %v", err)
 	}
-	if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("数据库文件应删除: %v", err)
+	assertBackups()
+	for _, suffix := range suffixes {
+		if _, err := os.Stat(dbPath + suffix); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("数据库文件 %s 应删除: %v", suffix, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "public")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("public 目录应删除: %v", err)
+	}
+}
+
+func seedPrivateBackups(t *testing.T, dataDir string) func() {
+	t.Helper()
+	dir := filepath.Join(dataDir, ".backups")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"backup-test.vpnbackup": "synthetic archive", "backup-test.json": "synthetic index"}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() {
+		t.Helper()
+		for name, want := range files {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil || string(data) != want {
+				t.Errorf("应急初始化改变了私有备份 %s: %v", name, err)
+			}
+		}
 	}
 }
 

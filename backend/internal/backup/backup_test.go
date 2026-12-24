@@ -1,15 +1,12 @@
 package backup
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
-	"io"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -64,131 +61,6 @@ func newTestBackup(t *testing.T) (*store.Store, *Service, string) {
 	return st, svc, dataDir
 }
 
-// TestCreateBackup tar.gz 解包含 app.db 快照 + contents/ + public/；符号链接保留；快照含库数据
-func TestCreateBackup(t *testing.T) {
-	_, svc, _ := newTestBackup(t)
-	ctx := context.Background()
-	var buf bytes.Buffer
-	if err := svc.CreateBackup(ctx, &buf); err != nil {
-		t.Fatalf("创建备份失败: %v", err)
-	}
-	gz, err := gzip.NewReader(&buf)
-	if err != nil {
-		t.Fatalf("解压失败: %v", err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	entries := map[string]string{} // name → 类型（file/dir/symlink）
-	var symlinkTarget string
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("读取 tar 失败: %v", err)
-		}
-		switch {
-		case hdr.Typeflag == tar.TypeSymlink:
-			entries[hdr.Name] = "symlink"
-			if strings.HasSuffix(hdr.Name, "/current") {
-				symlinkTarget = hdr.Linkname
-			}
-		case hdr.Typeflag == tar.TypeDir:
-			entries[hdr.Name] = "dir"
-		default:
-			entries[hdr.Name] = "file"
-		}
-	}
-	// 关键条目存在（目录条目名无尾斜杠）
-	for _, want := range []string{"app.db", "contents", "contents/subscription", "contents/subscription/1", "contents/subscription/1/v1", "contents/subscription/1/current", "public", "public/site", "public/site/icon.png"} {
-		if _, ok := entries[want]; !ok {
-			t.Errorf("备份缺少条目 %q（现有: %v）", want, keysOf(entries))
-		}
-	}
-	// 符号链接保留「当前」指针
-	if entries["contents/subscription/1/current"] != "symlink" || symlinkTarget != "v1" {
-		t.Errorf("符号链接应保留: type=%q target=%q", entries["contents/subscription/1/current"], symlinkTarget)
-	}
-}
-
-// TestCreateBackupPreservesMailTemplateKeys 完整备份 tar.gz 内的 app.db 必须保留五个模板键值。
-func TestCreateBackupPreservesMailTemplateKeys(t *testing.T) {
-	st, svc, _ := newTestBackup(t)
-	ctx := context.Background()
-	want := map[string]string{
-		"mail_template_password_reset":    `{"subject":"密码重置","body":"{{reset_url}}"}`,
-		"mail_template_approval_approved": `{"subject":"{{site_name}} 审批通知","body":"{{login_url}}"}`,
-		"mail_template_approval_rejected": `{"subject":"{{site_name}} 审批通知","body":"拒绝"}`,
-		"mail_template_welcome_local":     `{"subject":"{{site_name}} 账号已激活","body":"{{login_url}}"}`,
-		"mail_template_welcome_oidc":      `{"subject":"{{site_name}} 账号已激活","body":"{{login_url}}"}`,
-	}
-	for key, value := range want {
-		if _, err := st.DB().ExecContext(ctx,
-			`INSERT INTO system_config (key, value) VALUES (?, ?)
-			 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value); err != nil {
-			t.Fatalf("写入模板键 %s 失败: %v", key, err)
-		}
-	}
-	var buf bytes.Buffer
-	if err := svc.CreateBackup(ctx, &buf); err != nil {
-		t.Fatalf("创建备份失败: %v", err)
-	}
-	gz, err := gzip.NewReader(&buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	var snapshot []byte
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if hdr.Name == "app.db" {
-			snapshot, err = io.ReadAll(tr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			break
-		}
-	}
-	if len(snapshot) == 0 {
-		t.Fatal("备份 tar.gz 未找到 app.db")
-	}
-	snapDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(snapDir, "app.db"), snapshot, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	snapSt, err := store.Open(snapDir, "app.db")
-	if err != nil {
-		t.Fatalf("打开备份 app.db 失败: %v", err)
-	}
-	defer snapSt.Close()
-	for key, value := range want {
-		var got string
-		if err := snapSt.DB().QueryRow(`SELECT value FROM system_config WHERE key = ?`, key).Scan(&got); err != nil {
-			t.Fatalf("备份 app.db 读取 %s 失败: %v", key, err)
-		}
-		if got != value {
-			t.Fatalf("备份 app.db 中 %s 值不一致: got=%q want=%q", key, got, value)
-		}
-	}
-}
-
-// keysOf map 键列表（错误信息辅助）
-func keysOf(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
-}
-
 // TestSnapshotTo 一致性快照：VACUUM INTO 生成首部合法的 SQLite 文件
 func TestSnapshotTo(t *testing.T) {
 	st, _, _ := newTestBackup(t)
@@ -210,58 +82,8 @@ func TestSnapshotTo(t *testing.T) {
 	}
 }
 
-// TestBackupEmptyDirs 全新部署（无 contents/public 目录）备份不报错
-func TestBackupEmptyDirs(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(dir, "test.db")
-	if err != nil {
-		t.Fatalf("打开测试库失败: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	if err := st.Migrate(context.Background(), migrations.FS); err != nil {
-		t.Fatalf("迁移失败: %v", err)
-	}
-	svc := NewService(st, dir, "prod", log.New("error", "console"))
-	var buf bytes.Buffer
-	if err := svc.CreateBackup(context.Background(), &buf); err != nil {
-		t.Fatalf("空目录备份失败: %v", err)
-	}
-	if buf.Len() == 0 {
-		t.Error("备份内容为空")
-	}
-}
-
-// snapshotFromBackup 从 tar.gz 中取出 app.db 快照内容。
-func snapshotFromBackup(t *testing.T, data []byte) []byte {
-	t.Helper()
-	gz, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		t.Fatalf("解压备份失败: %v", err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("读取备份 tar 失败: %v", err)
-		}
-		if header.Name == "app.db" {
-			snapshot, err := io.ReadAll(tr)
-			if err != nil {
-				t.Fatalf("读取 app.db 失败: %v", err)
-			}
-			return snapshot
-		}
-	}
-	t.Fatal("备份中未找到 app.db")
-	return nil
-}
-
-// TestCreateBackupPreservesProviderTrafficBinding 整库快照应保留功能表密文和原签名密钥。
-func TestCreateBackupPreservesProviderTrafficBinding(t *testing.T) {
+// TestArchivePreservesProviderTrafficBinding 整库快照应保留功能表密文和原签名密钥。
+func TestArchivePreservesProviderTrafficBinding(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	st, err := store.Open(dataDir, "test.db")
@@ -318,11 +140,21 @@ func TestCreateBackupPreservesProviderTrafficBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var buf bytes.Buffer
-	if err := NewService(st, dataDir, "prod", lg).CreateBackup(ctx, &buf); err != nil {
-		t.Fatalf("创建备份失败: %v", err)
-	}
-	snapshot := snapshotFromBackup(t, buf.Bytes())
+	svc := NewService(st, dataDir, "prod", lg)
+	target := NewService(nil, t.TempDir(), "prod", lg)
+	var candidate *Candidate
+	mustBackup(t, svc.WithArchive(ctx, Online, "", "test", PlainGzip, "",
+		func(ctx context.Context, _ Manifest, name string) error {
+			f, err := os.Open(name)
+			if err != nil {
+				return err
+			}
+			candidate, err = target.ExtractArchive(ctx, f, "")
+			return errors.Join(err, f.Close())
+		}))
+	defer func() { mustBackup(t, candidate.Close()) }()
+	snapshot, err := candidate.Root().ReadFile("app.db")
+	mustBackup(t, err)
 	if bytes.Contains(snapshot, []byte(credential)) || bytes.Contains(snapshot, []byte(vpsCredential)) {
 		t.Fatal("整库快照不得包含功能凭据明文")
 	}

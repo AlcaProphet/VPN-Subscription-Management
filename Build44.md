@@ -1,6 +1,6 @@
 # Build44.md — 整站备份、定时备份与 Setup 恢复
 
-> **文档状态**　2026-12-24，v1.17。Step 0～13 已完成本地验收。管理端整站备份、定时计划、Setup 恢复和后台任务接管通过隔离 Production 浏览器验收。下一步为旧入口退役、清空和部署说明。本文以 Design9 v1.14 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
+> **文档状态**　2026-12-24，v1.18。Step 0～14 已完成本地验收。管理端整站备份、定时计划、Setup 恢复和后台任务接管通过隔离 Production 浏览器验收。旧入口已退役，清空、应急与旧归档回读已在隔离候选验证。下一步为联合门禁与隔离容器验收。本文以 Design9 v1.15 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
 >
 > **编写基线**　`beta` / `89c6a17`（本地标签 `v4.1.8-beta.1`），嵌入迁移至 `0004`。Design9 在 `8089edf` 记录的测试及 Build43 Step 6 的旧版升级和备份属于历史基线。开始施工时重新记录提交、迁移序列和镜像摘要。[Design9 基线](Design9.md#63-当前代码基线验证) · [Build43 Step 6](Build43.md#step-6-验收记录2026-12-01) · [当前迁移末尾](backend/migrations/0004_provider_traffic_usage.sql)
 >
@@ -26,7 +26,7 @@
 | 11 | 产物发布、历史索引和原生下载 | §3、§8.2、§8.3 | ☑ 本地验收通过，见 §6.14 |
 | 12 | 定时计划、Cron 预览、去重和保留 | §8.3 | ☑ 本地验收通过，见 §6.15 |
 | 13 | 管理端整站备份与 Setup 恢复界面 | §1、§5、§8.2 | ☑ 本地验收通过，见 §6.16 |
-| 14 | 旧入口退役、清空／应急回归及部署说明 | §1、§7.1、§8.3 | ☐ 未开始 |
+| 14 | 旧入口退役、清空／应急回归及部署说明 | §1、§7.1、§8.3 | ☑ 本地验收通过，见 §6.17 |
 | 15 | 工程联合验收、隔离 Docker 和浏览器端到端 | §6.2、§7.1 | ☐ 未开始 |
 | 16 | 用户人工验收、发布验证与专项收口 | §6.2、§7.1 | ☐ 未开始 |
 
@@ -791,6 +791,30 @@ Setup 仅在 HTTPS 接收操作码。授权后按服务端上限检查文件，�
 
 Go 1.26.4 下通过 `go build ./...`、`go vet ./...`、`go test ./...`、`errgate` 及 `go test -race -count=1 ./internal/server ./internal/restore`。前端定向 6 个文件 57 项、全量 56 个文件 519 项及生产构建通过。Vite 保留既有分块大小提示。差异与 Markdown 链接检查通过。
 
+### 6.17 Step 14 执行记录（2026-12-24）
+
+施工基线为干净的 `beta` / `a8ae50f484c1742fefd2d8581b23a5a1e1fcfa0b`，迁移链 `0001–0005`。已复核 §6.16 的隔离双封装浏览器往返及本机保留的 Linux ARM64 镜像 `sha256:5402fdfe30aed3adf5f9d731b899354e799988b47dc10ff7fa23e2de7faf0367`。本步涉及旧配置传输、旧备份下载、清空和应急交互、恢复预检及部署文档。
+
+已退役四条旧接口及对应 UI、旧归档生成器、配置导入导出服务和专属 Xray 后处理。整站恢复的候选检查从 `config` 读取 Production 模拟 OIDC 禁用规则，沿用已有地址检查，并使用邮件领域校验已知模板覆盖。未知模板键照原值保留。OpenVPN 继续使用通用请求体限额判断。 [清空接口](backend/internal/server/settings_ops.go) · [请求体门禁](backend/internal/server/hardening.go) · [候选领域检查](backend/internal/restore/domains.go)
+
+一键清空删除业务表、计划及业务文件，保留进程启动写入的运行模式标记。用户在同一进程重新完成 Quick Start 后，可继续生成具备 Production 标记的备份。两条应急初始化路径均保留私有归档和索引，损坏库路径清理 SQLite 主库及 WAL、SHM、journal，启动继续优先处理持久恢复记录。授权后发现的目录残留由 Setup 显示冲突及受影响目录。 [业务清空](backend/internal/dataclear/dataclear.go) · [应急处理](backend/internal/emergency/emergency.go) · [恢复界面](frontend/src/components/SetupRestore.vue)
+
+| 用例 | 验收结果 |
+| --- | --- |
+| B44-14A · 旧路由 | 四条旧接口均返回 JSON 404，响应没有附件头。自动化另核对没有读取请求体或改写配置。 |
+| B44-14B · 历史归档 | 用发布镜像 v4.1.7 生成合成数据旧 `tar.gz`。解包到独立卷并以同一旧镜像启动后，原账号登录、分享下载字节与 `no-store` 均核对通过。 |
+| B44-14C · 复建与开窗 | 以 Production Compose 和本地 HTTPS 反代复跑文档中的构建、复建及 `/server restore` 四个动作。运行身份为 `10001:10001`。 |
+| B44-14D · Setup 拒绝与冲突 | 新 Setup 拒绝 v4.1.7 实际生成的旧 `tar.gz` 和 `.enc`。公开目录残留在开窗时被命令报告，开窗后产生同类残留时，授权请求返回 HTTP 409 及 `public` 提示。处理测试残留后可授权，重新授权和取消可用。 |
+| B44-14E · 普通清空 | 在独立私有归档挂载上创建实际产物。清空后产物和索引 SHA-256 一致，旧会话失效，原计划停用，目标可开窗。关闭窗口后 Quick Start 和新备份可用，备份内保留 Production 标记。自动化核对已有下载租约可读完整文件，归档回调结束会清理暂存文件。 |
+| B44-14F · 可读库应急 | 以操作码执行 SQL 清空。移除应急变量后复建，空库可开窗，产物和索引 SHA-256 一致。 |
+| B44-14G · 损坏库应急 | 注入未决切换记录后启动进入恢复控制面，应急重新初始化返回 HTTP 503。移除合成记录后再以损坏的 SQLite 文件启动，实际触发应急文件清理。重启后保留产物和索引，业务文件与残留 SQLite journal 消失，空库可开窗。 |
+
+隔离项目 `b44s14-zrghffbf` 使用候选 Linux ARM64 镜像 `sha256:3b74c703e4a41239918731c68b826f4af954590a35a0d8dbec22b160b08af199` 和旧版 Linux AMD64 镜像 `sha256:d8c9b1f0e3c0b4cc661a6c49937f6905fc9945a5a819a37e11440e87900026ab`。候选源站、空目标、两类应急目标、旧源站与旧版恢复目标分别使用独立卷，候选源站额外挂载私有归档卷。应用通过隔离网络连接本地 HTTPS 反代，使用合成账号、分享和文件。已回收测试容器、网络及卷。复验脚本和脱敏结果保存在 `~/Library/Caches/vpn-sub-build44/step14-a8ae50f.ZRGhffbf/` 的 `smoke.py` 与 `smoke-final.log`。
+
+本地工程门禁通过 Go 1.26.4 的编译、`go vet`、后端全量测试、`errgate` 及本步指定六个包的竞态测试。新增定向用例已复跑常规和竞态测试。前端定向 4 个文件 70 项、全量 55 个文件 517 项及生产构建通过，Vite 保留既有分块大小提示。Markdown 链接、Compose 模板配置与差异检查通过。
+
+部署合同见 [README 备份与升级](README.md#备份与升级) 及 [Compose 模板](docker-compose.yml.example)。用户人工核验登记在 [ProdTestList.md](ProdTestList.md#整站备份与-setup-恢复)。Step 15 执行全矩阵和旧版升级／独立回退，Step 16 同步人工、发布结果及 R31-01 正式结论。
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-12-02 | 根据 Design9 v1.4、ExportRelated1 v1.6 和 Build28、Build31、Build43 的执行结构建立 Step 0–16、实施合同和联合验收矩阵。 |
@@ -811,3 +835,4 @@ Go 1.26.4 下通过 `go build ./...`、`go vet ./...`、`go test ./...`、`errga
 | v1.15 | 2026-12-04 | 冻结手动备份管理与下载接口，记录私有发布、历史索引、崩溃与容量恢复及浏览器传输验收。 |
 | v1.16 | 2026-12-04 | 冻结定时备份管理与预览接口，记录 IANA 调度、持久去重、保留清理和恢复接管的本地验收。 |
 | v1.17 | 2026-12-24 | 记录管理端整站备份、Setup 恢复、后台任务接管及双封装 Production 浏览器验收。 |
+| v1.18 | 2026-12-24 | 记录旧入口退役、清空和应急回归、旧版归档隔离复验及部署说明。 |

@@ -194,7 +194,7 @@ func (s *Service) ResetAdminPassword(ctx context.Context, userID int64, newPassw
 }
 
 // Reinitialize 重新初始化（应急全清）——数据库可连接时以 SQL 清空（复用 dataclear 清库逻辑）；
-// 无法打开/损坏时降级为删除数据库文件 + 版本文件目录 + /public 资源后重建空库；
+// 无法打开/损坏时删除数据库及其 SQLite 附属文件后重建空库。两条路径均保留私有备份及索引。
 // 接入层成功响应后进程退出（exit），重启后进入正常 Setup
 func (s *Service) Reinitialize(ctx context.Context) error {
 	if err := restore.CheckIdle(s.dataDir); err != nil {
@@ -208,9 +208,16 @@ func (s *Service) Reinitialize(ctx context.Context) error {
 			return fmt.Errorf("SQL 清空失败: %w", err)
 		}
 	} else {
-		// 路径 B：数据库无法打开/损坏 → 删除数据库文件 + 版本文件目录 + /public 资源后重建空库
-		if err := os.Remove(filepath.Join(s.dataDir, s.dbFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("删除数据库文件失败: %w", err)
+		// 关闭已打开但未通过完整性检查的连接，再清理残留日志和主库。
+		if s.store != nil {
+			if err := s.store.Close(); err != nil {
+				return fmt.Errorf("关闭损坏数据库失败: %w", err)
+			}
+		}
+		for _, suffix := range []string{"-wal", "-shm", "-journal", ""} {
+			if err := os.Remove(filepath.Join(s.dataDir, s.dbFile+suffix)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("删除数据库文件失败: %w", err)
+			}
 		}
 	}
 	for _, dir := range []string{"contents", "public"} {

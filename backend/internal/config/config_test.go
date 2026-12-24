@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"encoding/base64"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -218,4 +219,30 @@ func TestConfigDelete(t *testing.T) {
 	if err := cfg.Delete(ctx, "mail_template_password_reset"); err != nil {
 		t.Fatalf("重复删除应幂等成功: %v", err)
 	}
+}
+
+// readSystemConfigSnapshot 读取 system_config 全表（测试辅助）。
+func readSystemConfigSnapshot(t *testing.T, st *store.Store) map[string]string {
+	t.Helper()
+	rows, err := st.DB().Query(`SELECT key, value FROM system_config`)
+	if err != nil {
+		t.Fatalf("读取 system_config 失败: %v", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			t.Fatalf("扫描 system_config 失败: %v", err)
+		}
+		out[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("遍历 system_config 失败: %v", err)
+	}
+	return out
+}
+
+func equalStringMap(a, b map[string]string) bool {
+	return reflect.DeepEqual(a, b)
 }

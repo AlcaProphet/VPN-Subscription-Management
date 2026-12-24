@@ -259,7 +259,7 @@
 ### 8.3.1 当前文档同步记录（2026-09-11）
 
 - `TODOLIST.md` P0-1 已完成：已确认 `Dockerfile` 的 `node:22-alpine` → `node:24-alpine` 是有意的安全性更新并保留；验证边界限定为前端构建镜像、依赖安装及相关构建/测试链，不将其表述为业务运行时行为变更。对应追溯记录见 [Issue15.md](docs/reports/Issue/Issue15.md) R29-12。
-- `TODOLIST.md` P0-2 已完成：已复核 Setup 新库导入只需 `IMPORT`、管理端已有库导入继续使用 `IMPORT → DISABLE`，并确认历史报告中的 `RESET` 为误记；修复与隔离 Production 真实文件证据见 [Issue15.md](docs/reports/Issue/Issue15.md) R29-01，当前 Docker 镜像重建后的浏览器复验仍由 [ProdTestList.md](ProdTestList.md) 跟踪。
+- `TODOLIST.md` P0-2 已完成：已复核旧 Setup 新库导入只需 `IMPORT`、旧管理端已有库导入使用 `IMPORT → DISABLE`，并确认历史报告中的 `RESET` 为误记；证据见 [Issue15.md](docs/reports/Issue/Issue15.md) R29-01。旧入口退役见 [Build44.md](Build44.md#617-step-14-执行记录2026-12-24)，[ProdTestList.md](ProdTestList.md) 跟踪新版 Setup 恢复的人工核验。
 - `TODOLIST.md` P5 `SecurityScanPlan1` 是构建之外的独立安全审查跟踪清单；不得将其步骤、证据或状态混入任何 Build、Design、Issue 或其他类似文档。
 - 2026-09-11 已完成并归档 [Build26.md](docs/reports/Build/Build26.md)（Issue14 步骤五/R28-07 唯一构建记录）：用户一次性授权后 Step 1～20 严格串行完成，R28-07A～E、G～I 已有代码/定向回归/全量门禁/接口级和隔离 Production smoke 证据，errgate 与架构/颜色门禁清零；R28-07F 保持设计取向未实施。现行工程合同补充见 [Design4.md](docs/reports/Design/Design4.md) §12.7；AGENTS 仅同步状态和入口。2026-09-14 后续 N-01 修复后，当前 HEAD 的 `errgate` 重新通过，修复记录见 [BuildReport6.md](docs/reports/BuildReport/BuildReport6.md) 第十八章。
 
@@ -339,7 +339,7 @@
 | [ExportRelated1.md](ExportRelated1.md) | AI 编码助手 / 开发者 | 配置导出问题 R31-01、整站迁移候选及配置导入后续复验 | 活跃 |
 
 
-| [ProdTestList.md](ProdTestList.md) | 用户 / 测试者 | 基础模式人工核验清单，含 Build41／42 真实平台结果及 Build32 用户豁免；Xray 专项见 XrayRelated1.md | 活跃，当前无待执行项 |
+| [ProdTestList.md](ProdTestList.md) | 用户 / 测试者 | 基础模式人工核验清单，含 Build44 整站备份与恢复、Build41／42 真实平台结果及 Build32 用户豁免；Xray 专项见 XrayRelated1.md | 活跃，Build44 人工核验待执行 |
 | [docs/Reference/TestPasswordList.md](docs/Reference/TestPasswordList.md) | 测试者 / AI 编码助手 | 仅供本地隔离环境使用的合成测试账号与统一密码清单；严禁用于生产或真实数据环境 | 活跃 |
 | [docs/DocTemplates/](docs/DocTemplates) | 开发者 | 四类文档的模板（AGENTS/Design/Build/Issue）与 Clash/Shadowrocket 配置参考样例 | 活跃 |
 | [docs/Reference/](docs/Reference) | 开发者 / 测试者 | 研究参考资料与本地测试资料；分类索引见 [docs/Reference/README.md](docs/Reference/README.md)：Xray-core API、SSPanel 订阅研究、节点编辑器研究、合成测试账号清单等 | 活跃 |

@@ -95,6 +95,6 @@ func (h *EmergencyHandler) reinitialize(c *gin.Context) {
 		Fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	OK(c, gin.H{"message": "系统已重新初始化，进程即将退出重启"})
+	OK(c, gin.H{"message": "系统已重新初始化，私有备份和索引已保留，进程即将退出重启"})
 	go func() { time.Sleep(500 * time.Millisecond); os.Exit(0) }()
 }

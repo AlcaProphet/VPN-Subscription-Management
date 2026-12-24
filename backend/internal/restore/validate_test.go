@@ -17,6 +17,7 @@ import (
 	"vpn-sub/internal/assembly"
 	"vpn-sub/internal/backup"
 	"vpn-sub/internal/config"
+	"vpn-sub/internal/mail"
 	"vpn-sub/internal/node"
 	"vpn-sub/internal/platform"
 	"vpn-sub/internal/pool"
@@ -246,6 +247,33 @@ func TestValidateArchiveMissingReferencedContent(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("失败工作区未清理: %v", err)
+	}
+}
+
+func TestValidateArchiveRejectsDamagedMailTemplate(t *testing.T) {
+	st, cfg, source := newRestoreSource(t, migrations.FS)
+	ctx := t.Context()
+	must(t, cfg.Set(ctx, "mail_template_future", "unknown extension"))
+	candidate, _ := extractFixture(t, st, source, backup.PlainGzip)
+	_, err := Validate(ctx, candidate)
+	must(t, err)
+	var stored string
+	db, err := store.OpenReadOnly(filepath.Join(candidate.Root().Name(), "app.db"))
+	must(t, err)
+	must(t, db.QueryRowContext(ctx, "SELECT value FROM system_config WHERE key = 'mail_template_future'").Scan(&stored))
+	must(t, db.Close())
+	if stored != "unknown extension" {
+		t.Fatal("预检后未知邮件模板键应保持原值")
+	}
+
+	must(t, cfg.Set(ctx, mail.ConfigKeyPasswordReset, `{"subject":"缺少链接","body":"缺少重置链接"}`))
+	damaged, _ := extractFixture(t, st, source, backup.PlainGzip)
+	path := damaged.Root().Name()
+	if _, err := Validate(ctx, damaged); !errors.Is(err, ErrDomain) || !strings.Contains(err.Error(), "邮件模板") {
+		t.Fatalf("损坏的邮件模板应由候选预检拒绝: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("失败候选工作区未清理: %v", err)
 	}
 }
 

@@ -430,7 +430,7 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	adminCfgSvc.SetAdvancedModeSwitcher(offClearSvc)
 	RegisterSettingsRoutes(engine, &SettingsHandler{adminCfg: adminCfgSvc, oidcSvc: oidcSvc, trustProxy: trust, mailTemplates: mailSvc, mailAvailability: mailDispatcher},
 		authSvc.SessionMiddleware(), auth.AdminMiddleware())
-	// 运维端点（Build3 Step 4）：一键清空/配置导入导出/备份下载；内存态复位回调（Step 5 追加 SSE 复位）
+	// 一键清空及内存态复位
 	clearSvc := dataclear.NewService(st, dataDir, lg)
 	clearSvc.SetClearHooks(func(ctx context.Context) error {
 		if err := mailDispatcher.PauseAndDrain(); err != nil {
@@ -454,89 +454,10 @@ func New(st *store.Store, cfg *config.Service, users *user.Service, rt log.Runti
 	} else {
 		clearSvc.SetResetRuntimeState(limiter.Reset) // 限流计数同步重置
 	}
-	exportSvc := config.NewExportService(st, cfg, dataDir, mode, lg)
-	exportSvc.SetSeedPresets(setupSvc.SeedPresetsTx)            // Setup 导入分支预置默认组/平台
-	exportSvc.SetValidateConfig(mail.ValidateTemplateOverrides) // 邮件模板只读导入校验回调
-	exportSvc.SetTaskRegistry(taskReg)
-	// v2 导入后处理：旧 Xray 清理、自动检测、显示名/ext 重绑、装配重绑与对账
-	exportSvc.SetCleanupXrayTargets(func(ctx context.Context, targets []config.ImportCleanupTarget) {
-		for _, t := range targets {
-			if t.APIAddr == "" || t.Tag == "" || t.Email == "" {
-				continue
-			}
-			client, err := xray.Dial(t.APIAddr)
-			if err != nil {
-				lg.Warn("导入后清理旧 Xray 账号失败（拨号）", "email", t.Email, "addr", t.APIAddr, "err", err)
-				continue
-			}
-			rctx, cancel := context.WithTimeout(ctx, xray.RPCTimeout)
-			err = client.RemoveUser(rctx, t.Tag, t.Email)
-			cancel()
-			_ = client.Close()
-			if err != nil && !xray.IsNotFound(err) {
-				lg.Warn("导入后清理旧 Xray 账号失败", "email", t.Email, "tag", t.Tag, "err", err)
-			}
-		}
-	})
-	exportSvc.SetDetectImportedInstances(func(ctx context.Context, payload *config.ExportPayload) []string {
-		var hints []string
-		instances, err := xraySvc.List(ctx)
-		if err != nil {
-			return append(hints, "读取导入实例列表失败: "+err.Error())
-		}
-		bySlug := map[string]xray.Instance{}
-		for _, inst := range instances {
-			bySlug[inst.Slug] = inst
-		}
-		for _, exp := range payload.Instances {
-			inst, ok := bySlug[exp.Slug]
-			if !ok {
-				hints = append(hints, "实例 "+exp.Slug+" 未找到，跳过检测")
-				continue
-			}
-			if !inst.Enabled {
-				hints = append(hints, "实例 "+exp.Name+" 已停用，跳过自动检测")
-				continue
-			}
-			if _, err := xraySvc.DetectNodes(ctx, inst.ID); err != nil {
-				hints = append(hints, "实例 "+exp.Name+" 自动检测失败: "+err.Error())
-			}
-		}
-		return hints
-	})
-	exportSvc.SetPostImportRebindReconcile(func(ctx context.Context, _ *config.ExportPayload) []string {
-		var hints []string
-		if refHints, err := assemblySvc.CheckXrayReferences(ctx); err != nil {
-			hints = append(hints, "装配快照 Xray 引用核对失败: "+err.Error())
-		} else {
-			hints = append(hints, refHints...)
-		}
-		// best-effort 账号对账：遍历启用实例执行 Reconcile + PushOne，失败不阻断导入任务。
-		instances, err := xraySvc.List(ctx)
-		if err != nil {
-			return append(hints, "读取实例列表失败: "+err.Error())
-		}
-		for _, inst := range instances {
-			if !inst.Enabled {
-				continue
-			}
-			res, err := syncSvc.Reconcile(ctx, inst.ID)
-			if err != nil {
-				hints = append(hints, fmt.Sprintf("实例 %s 对账失败: %v", inst.Name, err))
-				continue
-			}
-			for _, item := range res.ToPush {
-				if err := syncSvc.PushOne(ctx, item); err != nil {
-					hints = append(hints, fmt.Sprintf("实例 %s 补推 %s/%s 失败: %v", inst.Name, item.Email, item.InboundTag, err))
-				}
-			}
-		}
-		return hints
-	})
 	backupSvc.SetCredentialCheck(providerTrafficCollector.CaptureSnapshotCredentialCheck)
 	registerBackup(engine, backupJobs, backupSchedule, authSvc, trust, mode)
 	RegisterSettingsOpsRoutes(engine, &SettingsOpsHandler{
-		clearSvc: clearSvc, exportSvc: exportSvc, backupSvc: backupSvc, setupSvc: setupSvc, limiter: limiter,
+		clearSvc: clearSvc,
 	}, authSvc.SessionMiddleware(), auth.AdminMiddleware())
 	// 日志查看（Build3 Step 5）：访问日志查询/清空 + 实时日志流 SSE（短期 Token + 8 连接上限）
 	accessLogSvc := log.NewAccessServiceFromProvider(st, lg)

@@ -141,6 +141,11 @@ func TestClearAll(t *testing.T) {
 	cfg := config.NewService(st, log.New("error", "console"))
 	_ = cfg.Set(ctx, config.KeyConfigured, "true")
 	_ = cfg.Set(ctx, config.KeySigningKey, "old-signing-key")
+	for key, value := range map[string]string{config.KeyAppMode: "prod", config.KeyBackupSchedule: "old schedule"} {
+		if err := cfg.Set(ctx, key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := st.DB().Exec(`INSERT INTO users (username, email) VALUES ('u1','u1@example.com')`); err != nil {
 		t.Fatalf("插入用户失败: %v", err)
 	}
@@ -172,7 +177,7 @@ func TestClearAll(t *testing.T) {
 	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM system_config`).Scan(&cfgCount); err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	if users != 0 || cfgCount != 0 {
+	if users != 0 || cfgCount != 1 || cfg.GetOr(ctx, config.KeyAppMode) != "prod" {
 		t.Errorf("清空不彻底: users=%d config=%d", users, cfgCount)
 	}
 	// 数据文件删除

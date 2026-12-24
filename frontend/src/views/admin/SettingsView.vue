@@ -2,7 +2,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
-import dayjs from 'dayjs'
 import {
   Alert, Button, Card, Checkbox, Input, InputNumber, Modal, Radio, Space, Switch, Tag, Upload,
 } from 'ant-design-vue'
@@ -10,7 +9,7 @@ import {
   getOidc, saveOidc, disableOidc, clearOidc, testOidc, getOidcRules, saveOidcRules, getLocalAuth, saveLocalAuth,
   getCaptcha, saveCaptcha, getSMTP, saveSMTP, testSMTP, getSite, saveSite, deleteSiteIcon,
   getRateLimit, saveRateLimit, getLogLevel, saveLogLevel, getAnnouncement, saveAnnouncement,
-  getDebug, saveDebug, exportConfig, importConfig, clearAll, downloadBackup,
+  getDebug, saveDebug, clearAll,
   getAdvancedSettings, saveAdvancedSettings, getAdminTask,
   type OidcSettings, type WhitelistConfig, type LocalAuthSettings,
   type CaptchaSettings, type SMTPSettings, type RateLimitSettings, type SiteInfo, type NoticeSettings,
@@ -19,8 +18,6 @@ import {
 import { pollTask } from '@/api/request'
 import { useSystemStore } from '@/stores/system'
 import { useAuthStore } from '@/stores/auth'
-import { ApiError } from '@/api/request'
-import { importFileError } from '@/utils/fileLimits'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import MailTemplateCard from '@/components/settings/MailTemplateCard.vue'
@@ -41,7 +38,7 @@ const settingGroups = [
   { key: 'notifications', title: '通知', description: '邮件发送设置、测试与邮件内容' },
   { key: 'content', title: '外观与内容', description: '站点信息、公告与页脚' },
   { key: 'runtime', title: '运行与安全', description: '运行模式、高级模式、服务器流量、限流与日志' },
-  { key: 'data', title: '数据管理', description: '导入导出与备份' },
+  { key: 'data', title: '数据管理', description: '整站备份与定时计划' },
   { key: 'danger', title: '危险操作', description: '不可恢复的清空操作' },
 ] as const
 type SettingGroupKey = (typeof settingGroups)[number]['key']
@@ -714,151 +711,6 @@ async function confirmDisableAdvanced() {
 }
 
 
-// --- 配置导入/导出（仅 Production；Dev 显示说明文案） ---
-const exportPwd = ref('')
-const exporting = ref(false)
-const importOpen = ref(false)
-const disableImportOpen = ref(false)
-const importForm = reactive({ file: null as File | null, password: '' })
-const importing = ref(false)
-const importProtectError = ref('')
-
-// downloadBlob 触发浏览器下载
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-// asBlobError 将 JSON 错误 Blob 转为 ApiError（responseType=blob 时错误体被包装为 Blob）
-async function asBlobError(data: Blob): Promise<never> {
-  const text = await data.text()
-  try {
-    const body = JSON.parse(text)
-    throw new ApiError(body.code ?? 500, body.message ?? '操作失败')
-  } catch (e) {
-    if (e instanceof ApiError) throw e
-    throw new ApiError(500, '操作失败')
-  }
-}
-
-async function doExport() {
-  if (exportPwd.value.length < 8) {
-    Notify.error('导出密码至少 8 字符')
-    return
-  }
-  exporting.value = true
-  try {
-    const blob = await exportConfig(exportPwd.value)
-    if (blob instanceof Blob && blob.type.includes('json')) await asBlobError(blob) // 错误响应
-    downloadBlob(blob, `vpn-sub-config-${dayjs().format('YYYYMMDD')}.enc`)
-    Notify.success('配置已导出')
-  } catch (err) {
-    Notify.error((err as Error).message)
-  } finally {
-    exporting.value = false
-  }
-}
-
-function onImportFile(file: File) {
-  const err = importFileError(file)
-  if (err) {
-    importForm.file = null
-    Notify.error(err)
-    return false
-  }
-  importForm.file = file
-  return false
-}
-
-// 第一步确认 IMPORT 后先按普通导入提交；仅当后端要求 DISABLE（无实例/账号且高级关闭）时再弹第二步。
-function doImport() {
-  if (!importForm.file || !importForm.password) {
-    Notify.error('请选择文件并输入导出密码')
-    return
-  }
-  importOpen.value = false
-  void submitImport(false)
-}
-
-async function submitImport(withDisable = true) {
-  if (!importForm.file || !importForm.password) {
-    Notify.error('请选择文件并输入导出密码')
-    return
-  }
-  importing.value = true
-  try {
-    const fd = new FormData()
-    fd.append('file', importForm.file)
-    fd.append('password', importForm.password)
-    // 确认词由 ConfirmModal 按钮禁用保证输入正确（okDisabled），后端二次校验兜底；与 SetupView 硬编码模式统一（R08-02）
-    fd.append('confirm_word', 'IMPORT')
-    fd.append('disable_confirm_word', withDisable ? 'DISABLE' : '')
-    const res = await importConfig(fd)
-    disableImportOpen.value = false
-    const importAftercare = '地址与 OIDC 配置即时生效；签名密钥替换后全部会话失效，请重新登录；如导入文件包含不同的日志级别/HTTP 超时等启动参数，重启容器后完全生效。'
-    let importHintText = '配置已整体覆盖（导出文件中不存在的配置键已清除）。' + importAftercare
-    if (res.task_id) {
-      const task = await pollTask({
-        submit: () => Promise.resolve(),
-        query: () => getAdminTask(res.task_id!),
-        isDone: (t) => t.status === 'succeeded' || t.status === 'failed',
-      }).run()
-      if (task.status === 'failed') {
-        throw new Error(task.error || '导入任务失败')
-      }
-      const result = (task.result ?? {}) as { hints?: string[] }
-      const hints = result.hints ?? []
-      importHintText = hints.length > 0
-        ? '配置已导入并完成异步处理，完成提示：\n' + hints.join('\n') + '\n' + importAftercare
-        : '配置已导入并完成异步处理，请刷新页面后确认高级模式状态。' + importAftercare
-    }
-    Modal.warning({
-      title: '导入完成',
-      content: importHintText,
-      okText: '退出登录',
-      onOk: async () => {
-        await auth.logoutAction()
-        void router.push('/login')
-      },
-    })
-  } catch (err) {
-    const msg = (err as Error).message
-    // 首次普通提交被要求 DISABLE 时，静默进入第二步确认弹窗。
-    if (!withDisable && msg.includes('DISABLE')) {
-      disableImportOpen.value = true
-      return
-    }
-    if (msg.includes('signing_key') || msg.includes('签名密钥') || msg.includes('配置导入仅适用全新部署')) {
-      importProtectError.value = msg
-    }
-    Notify.error(msg) // 确认词/密码错误提示
-  } finally {
-    importing.value = false
-  }
-}
-
-// --- 备份下载（ConfirmModal 二次确认 → tar.gz） ---
-const backupOpen = ref(false)
-const backingUp = ref(false)
-async function doBackup() {
-  backingUp.value = true
-  try {
-    const blob = await downloadBackup()
-    if (blob instanceof Blob && blob.type.includes('json')) await asBlobError(blob)
-    downloadBlob(blob, `vpn-sub-backup-${dayjs().format('YYYYMMDD-HHmmss')}.tar.gz`)
-    Notify.success('备份已下载')
-    backupOpen.value = false
-  } catch (err) {
-    Notify.error((err as Error).message)
-  } finally {
-    backingUp.value = false
-  }
-}
-
 // --- 危险操作区：一键清空所有数据（RESET 确认词 + 二次确认） ---
 const clearOpen = ref(false)
 const clearing = ref(false)
@@ -1292,41 +1144,7 @@ onMounted(async () => {
         <BackupSettings v-if="isProd" v-show="isGroupVisible('data')" :visible="isGroupVisible('data')"
                         :takeover-revision="takeoverRevision" @dirty-change="onBackupDirtyChange" />
 
-        <!-- 配置导入/导出（仅 Production 渲染；Dev 显示说明文案） -->
-        <Card v-show="isGroupVisible('data')" id="import-export" title="配置导入/导出" size="small">
-          <Alert v-if="!isProd" type="info" show-icon message="Dev 模式不提供配置导入导出"
-                 description="避免模拟 OIDC 等调试配置外流，同时免除模拟配置流入生产的拦截需求" />
-          <div v-else class="space-y-4 max-w-xl">
-            <div>
-              <div class="mb-1 text-sm font-medium">导出配置</div>
-              <div class="flex items-center gap-2">
-                <Input.Password v-model:value="exportPwd" placeholder="设置导出密码（≥8 字符）" style="max-width: 260px" />
-                <Button type="primary" :loading="exporting" @click="doExport">导出并下载</Button>
-              </div>
-              <div class="text-xs text-text-tertiary mt-1">内容：全部系统配置（含签名密钥与敏感密文）+ 站点信息（ICON 内嵌）；v2 额外包含 Xray 实例清单（含节点显示名映射）与独立账号推送目标/超限标记；不含业务数据与日志</div>
-            </div>
-            <div>
-              <div class="mb-1 text-sm font-medium">导入配置（整体覆盖）</div>
-              <Space>
-                <Upload :before-upload="onImportFile" :max-count="1">
-                  <Button>选择文件</Button>
-                </Upload>
-                <Input.Password v-model:value="importForm.password" placeholder="导出密码（≥8 字符）" style="max-width: 220px" />
-                <Button danger @click="importOpen = true">导入</Button>
-              </Space>
-              <Alert v-if="importProtectError" type="error" show-icon class="mt-2!" :message="importProtectError" />
-              <div class="text-xs text-text-tertiary mt-1">导入将整体覆盖全部配置（导出文件中不存在的键一并清除）；v2 导入会整体覆盖 Xray 实例、组节点分配将被级联清空；带实例/账号导入且高级模式关闭时将自动开启高级模式；地址与 OIDC 配置即时生效，签名密钥替换后请重新登录，日志级别/HTTP 超时等启动参数重启后生效</div>
-            </div>
-          </div>
-        </Card>
-
-        <!-- 备份下载 -->
-        <Card v-show="isGroupVisible('data')" id="backup" title="备份下载" size="small">
-          <div class="space-y-2 max-w-xl">
-            <Button :loading="backingUp" @click="backupOpen = true">下载备份（tar.gz）</Button>
-            <div class="text-xs text-text-tertiary">含数据库一致性快照 + 全部内容文件；恢复方式见部署文档（手动解包到数据卷）</div>
-          </div>
-        </Card>
+        <Alert v-else v-show="isGroupVisible('data')" type="info" show-icon message="整站备份仅在 Production 模式下提供" />
 
         <!-- 危险操作区（红色边框卡片） -->
         <div v-show="isGroupVisible('danger')" class="rounded-lg border border-red-200 bg-red-50/60 p-3 dark:border-red-900 dark:bg-red-950/20">
@@ -1338,7 +1156,7 @@ onMounted(async () => {
         <Card v-show="isGroupVisible('danger') && dangerExpanded" id="danger" title="危险操作区" size="small" class="border-red-300">
           <div class="flex flex-col gap-2 max-w-xl">
             <Alert type="error" show-icon message="一键清空所有数据"
-                   description="清空全部业务数据与系统配置（含签名密钥），删除全部内容文件，系统回到未配置状态（无需重启）；需输入确认词 RESET + 二次确认" />
+                   description="清空业务数据、内容和系统配置，停止原定时备份计划。私有备份文件及历史索引会保留。需输入 RESET 并确认。" />
             <Button class="self-start" danger :loading="clearing" @click="openClear">一键清空所有数据</Button>
           </div>
         </Card>
@@ -1353,21 +1171,9 @@ onMounted(async () => {
     <ConfirmModal :open="iconDeleteOpen" title="删除站点 ICON" danger
                   content="将删除已上传的站点 ICON 并恢复默认。确定继续？"
                   @confirm="confirmIconDelete" @update:open="iconDeleteOpen = false" />
-    <!-- 导入确认（IMPORT 确认词） -->
-    <ConfirmModal :open="importOpen" title="导入配置（整体覆盖）" danger confirm-word="IMPORT" :loading="importing"
-                  content="导入将整体覆盖全部配置：导出文件中不存在的配置键一并清除；v2 导入会整体覆盖 Xray 实例、组节点分配将被级联清空；带实例/账号导入且高级模式关闭时将自动开启高级模式；签名密钥替换后全部会话立即失效（含当前管理员），请重新登录；地址与 OIDC 配置即时生效，日志级别/HTTP 超时等启动参数重启后生效。导入成功后服务器剩余流量功能将关闭，所有主机绑定和凭据会被清除，需在「运行与安全 → 服务器剩余流量」重新绑定。"
-                  @confirm="doImport" @update:open="importOpen = false" />
-      <!-- v2 导入第二确认（DISABLE；仅当导入会清空高级模式数据时后端强制校验） -->
-      <ConfirmModal :open="disableImportOpen" title="确认清空高级模式数据" danger confirm-word="DISABLE" :loading="importing"
-                    content="该导入文件不包含 Xray 实例/独立账号且高级模式为关闭状态，将按 OFF 清空口径移除旧高级数据（用户凭据、配额、流量记录、Xray 表等）。请输入 DISABLE 继续。"
-                    @confirm="submitImport(true)" @update:open="disableImportOpen = false" />
-    <!-- 备份确认 -->
-    <ConfirmModal :open="backupOpen" title="下载备份"
-                  content="将生成数据库一致性快照并打包全部内容文件下载（tar.gz），确定继续？"
-                  @confirm="doBackup" @update:open="backupOpen = false" />
     <!-- 一键清空确认（RESET 确认词 + 二次确认） -->
     <ConfirmModal :open="clearOpen" title="一键清空所有数据" danger confirm-word="RESET" :loading="clearing"
-                  content="将清空全部业务数据与系统配置、删除全部内容文件，系统回到未配置状态并进入首次配置。此操作不可恢复！"
+                  content="将删除业务数据、内容和系统配置，停止原定时备份计划，再进入 Setup。私有备份文件及历史索引会保留，可由部署者从私有目录取出备份用于恢复。确定继续？"
                   @confirm="doClearAll" @update:open="clearOpen = false" />
   </div>
 </template>
