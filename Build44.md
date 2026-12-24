@@ -1,6 +1,6 @@
 # Build44.md — 整站备份、定时备份与 Setup 恢复
 
-> **文档状态**　2026-12-04，v1.16。Step 0～12 已完成本地验收。定时计划、时区预览、跨重启去重、保留清理和恢复接管已通过隔离验收。下一步为管理端与 Setup 界面。本文以 Design9 v1.14 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
+> **文档状态**　2026-12-24，v1.17。Step 0～13 已完成本地验收。管理端整站备份、定时计划、Setup 恢复和后台任务接管通过隔离 Production 浏览器验收。下一步为旧入口退役、清空和部署说明。本文以 Design9 v1.14 为设计依据。R31-01 与发布、人工证据继续由专项跟踪记录。编码约束见 AGENTS.md §三、§四、§六及 §八。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md) · [AGENTS.md](AGENTS.md)
 >
 > **编写基线**　`beta` / `89c6a17`（本地标签 `v4.1.8-beta.1`），嵌入迁移至 `0004`。Design9 在 `8089edf` 记录的测试及 Build43 Step 6 的旧版升级和备份属于历史基线。开始施工时重新记录提交、迁移序列和镜像摘要。[Design9 基线](Design9.md#63-当前代码基线验证) · [Build43 Step 6](Build43.md#step-6-验收记录2026-12-01) · [当前迁移末尾](backend/migrations/0004_provider_traffic_usage.sql)
 >
@@ -25,7 +25,7 @@
 | 10 | 同卷持久提交、回滚与服务生命周期 | §4.3、§8.4 | ☑ 本地验收通过，见 §6.12、§6.13 |
 | 11 | 产物发布、历史索引和原生下载 | §3、§8.2、§8.3 | ☑ 本地验收通过，见 §6.14 |
 | 12 | 定时计划、Cron 预览、去重和保留 | §8.3 | ☑ 本地验收通过，见 §6.15 |
-| 13 | 管理端整站备份与 Setup 恢复界面 | §1、§5、§8.2 | ☐ 未开始 |
+| 13 | 管理端整站备份与 Setup 恢复界面 | §1、§5、§8.2 | ☑ 本地验收通过，见 §6.16 |
 | 14 | 旧入口退役、清空／应急回归及部署说明 | §1、§7.1、§8.3 | ☐ 未开始 |
 | 15 | 工程联合验收、隔离 Docker 和浏览器端到端 | §6.2、§7.1 | ☐ 未开始 |
 | 16 | 用户人工验收、发布验证与专项收口 | §6.2、§7.1 | ☐ 未开始 |
@@ -772,6 +772,25 @@ Go 1.26.11 下，编译、`go vet`、全量测试及 `errgate` 通过。最终�
 
 Go 1.26.11 下通过 `go build ./...`、`go vet ./...`、`go test -count=1 ./...`、`errgate`、`go mod verify` 及 `govulncheck -test ./...`。备份、配置、服务端、恢复、数据清空及定时任务六个包的 `-race -p 2 -count=1` 测试分批通过。前端 54 个测试文件共 506 项通过，生产构建保留既有的 Vite 分块大小提示。差异与 Markdown 链接检查通过。
 
+### 6.16 Step 13 执行记录（2026-12-24）
+
+施工基线为干净的 `beta` / `0e8d3b6a74590c901da457c41707b51d1dc5541c`，迁移链 `0001–0005`。已复核 Step 12 镜像 `sha256:13863f554c11175f2dd4c7c3ee8ab71cccd75eebe1730140507adec54888b353`。隔离浏览器验收使用 Linux ARM64 镜像 `sha256:5402fdfe30aed3adf5f9d731b899354e799988b47dc10ff7fa23e2de7faf0367`，应用 UID/GID `10001:10001`，合成账号和业务文件，独立源站和目标卷、本地 HTTPS 代理及 OIDC 测试提供方。测试容器、网络和数据卷已清理。
+
+Production 面板在「数据管理」提供整站备份。手动作业默认在线及密码加密，显示快照、业务恢复、生成和发布状态。浏览器使用附件路径的一次性交接 Cookie 下载，历史可对同一文件重新换票和删除。定时计划可预览 Cron 和 IANA 时区，显示密码配置状态、保留期、下次执行与最近结果。计划草稿参与现有离页保护。恢复后的面板配置显示接管状态、原计划与目标目录可用性。 [备份面板](frontend/src/components/settings/BackupSettings.vue) · [定时计划](frontend/src/components/settings/BackupSchedule.vue) · [接管确认](frontend/src/components/settings/RecoveryTakeover.vue)
+
+Setup 仅在 HTTPS 接收操作码。授权后按服务端上限检查文件，仅读取识别封装所需的文件头，原始 `File` 由 XHR 上传。受保护状态查询通过操作 Cookie 进行。候选 OIDC 回调以 303 返回带 `restore=1` 的 Setup 路径，查询串仅选择页面。切换断流及 `configured` 变化后可刷新同一路径，持久状态为 `succeeded` 且 `business_ready=true` 才开放原账号登录。旧入口退役由 Step 14 执行。 [恢复界面](frontend/src/components/SetupRestore.vue) · [上传客户端](frontend/src/api/setupRestore.ts) · [候选回调](backend/internal/server/setup_restore_oidc.go) · [路由守卫](frontend/src/router/index.ts)
+
+| 用例 | 验收结果 |
+| --- | --- |
+| B44-13A · 桌面明文往返 | Chrome 159，1280 × 950。通过 Quick Start 初始化源站，浏览器确认维护明文快照后自动下载 `23,089,633` 字节的 `.vpnbackup`。使用下载件在独立空目标原样上传、预检、修改站点地址、提交和刷新终态。原账号以本地密码登录，接管从 `pending_takeover` 变为 `active`，恢复后公开安装包与源文件的 SHA-256 相同。 |
+| B44-13B · 窄屏加密与 OIDC | Chrome 159，390 × 844。浏览器以默认在线加密生成并下载 `23,095,734` 字节文件，经可信 `/vpn` 反代原样上传，验证上传请求无业务 Bearer。调整为目标入口推导的回调后，原管理员在本地测试提供方完成 OIDC 验证，303 回到 `/vpn/setup?restore=1`。模拟提交已受理但浏览器连接被断开，页面经查询恢复至完成状态，刷新后仍可查。原 OIDC 账号重新登录并接管，公开安装包摘要与源文件一致，源端可在浏览器删除所选历史文件。 |
+| B44-13C · 计划与操作重试 | 浏览器预览 `Asia/Shanghai` 五段 Cron，保存启用的加密计划和新密码。两个目标均显示原计划已启用、已配置密码及可用目录，待接管后确认启用任务。新浏览器用 `restore reauthorize` 查询加密恢复终态，状态响应保持 `no-store`。另一空目标输入错误密码得到安全错误，随后取消操作，服务端持久返回 `canceled`。 |
+| B44-13D · 界面与路由回归 | 定向覆盖重复提交、维护状态、离开分区后重读任务、下载交接错误及同一产物重试、计划草稿与保留密码、上传大小和文件头、提交断流、恢复授权与业务会话隔离。Quick Start、普通登录、OIDC 和应急守卫通过回归。 [备份及接管测试](frontend/tests/backup-settings.spec.ts) · [恢复界面测试](frontend/tests/setup-restore.spec.ts) · [路由测试](frontend/tests/router-guard.spec.ts) · [请求测试](frontend/tests/request.spec.ts) |
+
+浏览器实际下载件的 SHA-256 分别为 `25a98967fbb787d3838f2245d2ebb8902a88564bc818a33a92be0189152c3658`（明文）和 `554dc1c31f88d3b3316bfb2b6e23661970a91b33c660067ec33629a9c768e0f8`（加密）。保留桌面维护确认、两种封装恢复终态、窄屏候选 OIDC 及接管关键帧。截图使用合成数据，密码及操作码未出现在关键帧中。
+
+Go 1.26.4 下通过 `go build ./...`、`go vet ./...`、`go test ./...`、`errgate` 及 `go test -race -count=1 ./internal/server ./internal/restore`。前端定向 6 个文件 57 项、全量 56 个文件 519 项及生产构建通过。Vite 保留既有分块大小提示。差异与 Markdown 链接检查通过。
+
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v1.0 | 2026-12-02 | 根据 Design9 v1.4、ExportRelated1 v1.6 和 Build28、Build31、Build43 的执行结构建立 Step 0–16、实施合同和联合验收矩阵。 |
@@ -791,3 +810,4 @@ Go 1.26.11 下通过 `go build ./...`、`go vet ./...`、`go test -count=1 ./...
 | v1.14 | 2026-12-04 | 记录接管前混合批量审批回执及带反代前缀的恢复后正式登录复验。 |
 | v1.15 | 2026-12-04 | 冻结手动备份管理与下载接口，记录私有发布、历史索引、崩溃与容量恢复及浏览器传输验收。 |
 | v1.16 | 2026-12-04 | 冻结定时备份管理与预览接口，记录 IANA 调度、持久去重、保留清理和恢复接管的本地验收。 |
+| v1.17 | 2026-12-24 | 记录管理端整站备份、Setup 恢复、后台任务接管及双封装 Production 浏览器验收。 |

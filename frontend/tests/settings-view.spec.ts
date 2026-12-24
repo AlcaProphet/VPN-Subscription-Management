@@ -64,6 +64,11 @@ vi.mock('@/api/system', () => ({
   getSystemStatus: vi.fn().mockResolvedValue({ configured: true, app_mode: 'dev', advanced_mode: false }),
 }))
 
+vi.mock('@/api/backup', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/backup')>(),
+  getTakeover: vi.fn().mockResolvedValue({ state: 'active' }),
+}))
+
 vi.mock('@/api/providerTraffic', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/providerTraffic')>()
   return {

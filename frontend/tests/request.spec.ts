@@ -57,6 +57,21 @@ describe('axios 拦截器', () => {
     expect(pushMock).not.toHaveBeenCalled()
   })
 
+  it('恢复 API 使用操作授权，401 不带业务会话也不跳登录', async () => {
+    const auth = useAuthStore()
+    auth.setSession('existing-token')
+    http.defaults.adapter = async (config) => {
+      expect(config.headers.get('Authorization')).toBeUndefined()
+      throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, {
+        status: 401, statusText: 'Unauthorized', config, headers: {},
+        data: { code: 401, message: '恢复操作授权已失效' },
+      })
+    }
+    await expect(http.get('/setup/restore/status')).rejects.toMatchObject({ status: 401 })
+    expect(auth.token).toBe('existing-token')
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
   it('OIDC 回调的交换 401 交给回调页处理，不清凭据也不跳转', async () => {
     const { default: routerMock } = await import('@/router')
     ;(routerMock as { currentRoute: { value: { path: string } } }).currentRoute.value.path = '/login/callback'

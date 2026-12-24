@@ -25,12 +25,15 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import MailTemplateCard from '@/components/settings/MailTemplateCard.vue'
 import ProviderTrafficSettings from '@/components/settings/ProviderTrafficSettings.vue'
+import BackupSettings from '@/components/settings/BackupSettings.vue'
+import RecoveryTakeover from '@/components/settings/RecoveryTakeover.vue'
 import { Notify } from '@/components/Notify'
 
 const system = useSystemStore()
 const auth = useAuthStore()
 const router = useRouter()
 const isProd = computed(() => system.status?.app_mode === 'prod')
+const takeoverRevision = ref(0)
 
 // --- 六大设置分组：桌面左侧导航，手机顶部 Select。 ---
 const settingGroups = [
@@ -72,6 +75,12 @@ function onProviderTrafficDirtyChange(dirty: boolean) {
   const next = new Set(dirtyParts.value)
   if (dirty) next.add('provider-traffic')
   else next.delete('provider-traffic')
+  dirtyParts.value = next
+}
+function onBackupDirtyChange(dirty: boolean) {
+  const next = new Set(dirtyParts.value)
+  if (dirty) next.add('backup-schedule')
+  else next.delete('backup-schedule')
   dirtyParts.value = next
 }
 async function reloadClean(key: string, loader: () => Promise<void>) {
@@ -908,6 +917,7 @@ onMounted(async () => {
         <Tag v-if="dirtyCount" color="orange">{{ dirtyCount }} 个分区有未保存更改</Tag>
       </template>
     </PageHeader>
+    <RecoveryTakeover v-if="isProd" @activated="takeoverRevision += 1" />
 
     <!-- 手机只保留一个分组选择器，避免长锚点列表挤占可视区域。 -->
     <div class="mb-4 md:hidden">
@@ -1278,6 +1288,9 @@ onMounted(async () => {
             <Button type="primary" :loading="debugSaving" @click="doSaveDebug">保存</Button>
           </div>
         </Card>
+
+        <BackupSettings v-if="isProd" v-show="isGroupVisible('data')" :visible="isGroupVisible('data')"
+                        :takeover-revision="takeoverRevision" @dirty-change="onBackupDirtyChange" />
 
         <!-- 配置导入/导出（仅 Production 渲染；Dev 显示说明文案） -->
         <Card v-show="isGroupVisible('data')" id="import-export" title="配置导入/导出" size="small">

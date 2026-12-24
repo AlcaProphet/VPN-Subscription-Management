@@ -69,5 +69,5 @@ func (h *setupRestoreHandler) completeOIDC(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{Name: restoreOIDCCookie, MaxAge: -1,
 		Path:   strings.TrimSuffix(setupPath, restorePath) + config.OidcCallbackPath,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-	c.Redirect(http.StatusSeeOther, audience+"/setup")
+	c.Redirect(http.StatusSeeOther, audience+"/setup?restore=1")
 }

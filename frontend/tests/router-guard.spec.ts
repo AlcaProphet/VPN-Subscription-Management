@@ -75,6 +75,22 @@ describe('路由守卫（configured 逻辑）', () => {
     expect(redirect).toBe('/login')
   })
 
+  it('切换过程中保留 Setup 恢复控制路径，configured 变化后刷新仍可查结果', async () => {
+    mockGetStatus.mockResolvedValue({ configured: false, app_mode: 'prod', emergency: false,
+      business_ready: false, recovery_state: 'switching' })
+    await router.replace('/admin/settings')
+    expect(router.currentRoute.value.fullPath).toBe('/setup?restore=1')
+
+    mockGetStatus.mockResolvedValue({ configured: true, app_mode: 'prod', emergency: false, business_ready: true })
+    await useSystemStore().fetchStatus(true)
+    await router.replace('/setup?restore=1')
+    expect(router.currentRoute.value.fullPath).toBe('/setup?restore=1')
+    await router.replace('/setup')
+    expect(router.currentRoute.value.path).toBe('/login')
+    await router.replace('/login/callback')
+    expect(router.currentRoute.value.path).toBe('/login/callback')
+  })
+
   it('advanced_mode !== true 时访问 /admin/groups 或 /admin/xray 重定向订阅管理', async () => {
     mockGetStatus.mockResolvedValue({ configured: true, app_mode: 'dev', emergency: false, advanced_mode: false })
     const system = useSystemStore()

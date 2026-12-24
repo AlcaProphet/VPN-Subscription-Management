@@ -4,6 +4,7 @@ import { message } from 'ant-design-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSystemStore } from '@/stores/system'
 import { me } from '@/api/auth'
+import { restoreSetupRoute } from '@/api/setupRestore'
 import { appPath } from '@/utils/appPath'
 
 // 版本管理子路由：四条均复用 VersionManageView，按 ownerType 传参（UI §7.1）；
@@ -111,6 +112,9 @@ router.beforeEach(async (to) => {
   }
   // 1) 应急状态优先于首次配置，直接放行应急页。
   if (status?.emergency) return to.path === '/emergency' ? true : '/emergency'
+  // 恢复查询由服务端操作 Cookie 鉴权。切换后 configured 变化仍允许查原操作。
+  if (to.path === '/setup' && to.query.restore === '1' && status?.app_mode !== 'dev') return true
+  if (status?.recovery_state && status.business_ready === false) return restoreSetupRoute
   // 2) configured：未配置时任意路径跳 /setup；已配置时访问 /setup 跳 /login
   if (status && !status.configured && to.path !== '/setup') return '/setup'
   if (status?.configured && to.path === '/setup') return '/login'

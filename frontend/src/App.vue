@@ -16,7 +16,7 @@ const layouts: Record<string, unknown> = { blank: BlankLayout, home: HomeLayout,
 // 站点名称 → 浏览器标题（Design1 §3.4.8）；未设置时回退默认标题
 const system = useSystemStore()
 onMounted(() => {
-  void system.fetchSiteInfo()
+  void system.fetchSiteInfo().catch(() => { /* 保留默认站点名称和图标。 */ })
 })
 watch(() => system.siteName, (v) => {
   document.title = v

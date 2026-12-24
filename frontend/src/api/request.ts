@@ -8,8 +8,13 @@ import { appPath } from '@/utils/appPath'
 
 export const http = axios.create({ baseURL: appPath('/api'), timeout: 15000 })
 
+function isRestoreRequest(url?: string) {
+  return url?.startsWith('/setup/restore/') === true
+}
+
 // 请求拦截：自动携带会话凭据
 http.interceptors.request.use((cfg) => {
+  if (isRestoreRequest(cfg.url)) return cfg
   const token = localStorage.getItem('token')
   if (token) cfg.headers.Authorization = `Bearer ${token}`
   return cfg
@@ -31,7 +36,7 @@ http.interceptors.response.use(
   (err: AxiosError<{ code: number; message: string }>) => {
     const st = err.response?.status ?? 0
     const msg = err.response?.data?.message
-    if (st === 401) {
+    if (st === 401 && !isRestoreRequest(err.config?.url)) {
       if (import.meta.env.DEV) console.warn('[request] 401:', err.config?.url) // 诊断日志（R07-08）
       // OIDC ticket 交换失败由回调页保留错误并给出恢复操作，不能被全局拦截器抢先登出/跳转。
       const isOidcCallback = err.config?.url?.includes('/auth/oidc/exchange') || router.currentRoute.value.path === '/login/callback'

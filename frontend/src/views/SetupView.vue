@@ -1,7 +1,7 @@
 <!-- SetupView.vue：首次配置向导（UI §2.1）快速开始（含确认步）+ 高级配置（OIDC）+ 导入已有配置 + 完成页抢注提示 -->
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Steps, Card, Button, Tag, Alert, Result, Radio, Form, Input, Collapse, Space, Upload, Modal } from 'ant-design-vue'
 import { useSystemStore } from '@/stores/system'
 import { useAuthStore } from '@/stores/auth'
@@ -10,10 +10,12 @@ import { http } from '@/api/request'
 import { Notify } from '@/components/Notify'
 import { oidcTest, setupOidc } from '@/api/oidc'
 import { setupImportConfig } from '@/api/settings'
+import { restoreSetupRoute } from '@/api/setupRestore'
 import { importFileError } from '@/utils/fileLimits'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 
 const router = useRouter()
+const route = useRoute()
 const system = useSystemStore()
 const auth = useAuthStore()
 const { dark, toggle } = useTheme()
@@ -21,6 +23,25 @@ const current = ref(0)                     // a-steps 当前步：认证方式 �
 const submitting = ref(false)
 const done = ref(false)
 const isProd = computed(() => system.status?.app_mode === 'prod')
+const SetupRestore = defineAsyncComponent(() => import('@/components/SetupRestore.vue'))
+const restoring = computed(() => route.query.restore === '1' && system.status?.app_mode !== 'dev')
+const restoreLoginError = ref(false)
+
+async function loginAfterRestore() {
+  restoreLoginError.value = false
+  auth.logout()
+  try {
+    const status = await system.fetchStatus(true)
+    if (!status.configured || status.business_ready === false) {
+      restoreLoginError.value = true
+      return
+    }
+    void system.fetchSiteInfo(true).catch(() => { /* 登录仍可使用默认站点名称和图标。 */ })
+    await router.replace('/login')
+  } catch {
+    restoreLoginError.value = true
+  }
+}
 // <768 步骤条转竖向（matchMedia 监听）
 const isMobile = ref(false)
 function checkMobile() {
@@ -30,6 +51,7 @@ onMounted(() => {
   checkMobile()
   window.addEventListener('resize', checkMobile)
 })
+onBeforeUnmount(() => window.removeEventListener('resize', checkMobile))
 
 async function quickStart() {
   submitting.value = true
@@ -177,12 +199,27 @@ async function completeOidc() {
         <h1 class="text-xl font-semibold">首次配置</h1>
         <Tag :color="isProd ? 'green' : 'blue'">{{ isProd ? 'Production' : 'Dev' }}</Tag>
       </div>
+      <template v-if="restoring">
+        <SetupRestore :can-return="system.status?.configured === false && system.status.business_ready !== false"
+                      @back="router.replace('/setup')" @login="loginAfterRestore" />
+        <Alert v-if="restoreLoginError" type="warning" class="mt-4!" show-icon message="登录入口暂不可用，请稍后再次尝试。" />
+      </template>
+      <template v-else>
       <div class="mb-6">
         <Steps :current="current" :items="[{ title: '认证方式' }, { title: '确认' }, { title: '完成' }]"
                :direction="isMobile ? 'vertical' : 'horizontal'" />
       </div>
 
       <div v-if="!done && current === 0" class="flex flex-col gap-4 pb-4">
+        <Card v-if="isProd">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="font-medium">整站恢复</div>
+              <div class="text-text-secondary text-sm mt-1">从 .vpnbackup 文件恢复用户、配置及内容</div>
+            </div>
+            <Button @click="router.push(restoreSetupRoute)">进入整站恢复</Button>
+          </div>
+        </Card>
         <!-- 快速开始卡片：点击「下一步」进入确认步（不直接提交） -->
         <Card hoverable>
           <div class="flex items-center justify-between">
@@ -294,6 +331,7 @@ async function completeOidc() {
       <ConfirmModal :open="importOpen" title="导入配置（整体覆盖）" danger confirm-word="IMPORT" :loading="importing"
                     content="导入将整体覆盖全部配置：导出文件中不存在的配置键一并清除；签名密钥替换后如有旧会话将全部失效，请重新登录；地址与 OIDC 配置即时生效，启动参数重启后生效。"
                     @confirm="doSetupImport" @update:open="importOpen = false" />
+      </template>
     </Card>
   </div>
 </template>

@@ -20,6 +20,8 @@ interface UserInfo {
 
 interface SystemStatus {
   configured: boolean
+  business_ready?: boolean
+  recovery_state?: string
   app_mode: 'dev' | 'prod'
   advanced_mode: boolean // Design2 高级模式开关（未加载按 off 处理）
   traffic_card_enabled?: boolean // 流量卡片开关（Build7）
