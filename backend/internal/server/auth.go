@@ -153,7 +153,7 @@ func (h *AuthHandler) login(c *gin.Context) {
 	OK(c, gin.H{"token": token, "expires_at": exp.Unix(), "user": userInfo(u)})
 }
 
-// me 返回当前用户信息（username/email/role/group/status/user_source + group_name 供顶栏展示）
+// me 返回当前用户信息、分组名称和 OIDC 绑定状态。
 func (h *AuthHandler) me(c *gin.Context) {
 	ctx := c.Request.Context()
 	userID := c.GetInt64(auth.CtxUserID)
@@ -163,6 +163,7 @@ func (h *AuthHandler) me(c *gin.Context) {
 		return
 	}
 	info := userInfo(u)
+	info["oidc_bound"] = u.OidcSubject != ""
 	if u.GroupID != 0 {
 		if name, err := h.userSvc.GroupNameByID(ctx, u.GroupID); err == nil {
 			info["group_name"] = name

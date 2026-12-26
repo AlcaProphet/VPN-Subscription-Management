@@ -2,7 +2,7 @@
 
 > 本文档是给 AI 编码助手的指令集，也是项目**唯一的强要求文档**（详见「八、文档体系与优先级」）。
 > **设计归档与后续入口**　节点编辑器设计基线及邮件内容定制记录已随 [Design4.md](docs/reports/Design/Design4.md) 和 [Design5.md](docs/reports/Design/Design5.md) 归档。Xray 和整站迁移后续工作分别见 [XrayRelated1.md](XrayRelated1.md) 与 [ExportRelated1.md](ExportRelated1.md)，通用节点编辑器候选见 [TODOLIST.md](TODOLIST.md)。
-> **当前工作：** 基础模式既定开发范围已完成，`v4.1.4` 已通过远端全依赖 high 审计、镜像构建与 GHCR 推送。[Build32.md](docs/reports/Build/Build32.md) Step 0.5～22 已验收并归档，[Issue19.md](docs/reports/Issue/Issue19.md) 与 [Issue20.md](docs/reports/Issue/Issue20.md) 已归档。短期待办与独立跟踪见 [TODOLIST.md](TODOLIST.md)。配置导出 `signing_key` 损坏问题 R31-01 仍由 [ExportRelated1.md](ExportRelated1.md) 跟踪。数据库首版基线合并已完成并归档于 [Build31.md](docs/reports/Build/Build31.md)；数据库外历史兼容清理仍未激活。R32-01～R32-03 已完成工程与人工核验，[Issue18.md](docs/reports/Issue/Issue18.md) 已闭环归档。
+> **当前工作：** 基础模式既定开发范围已完成，`v4.1.4` 已通过远端全依赖 high 审计、镜像构建与 GHCR 推送。[Build32.md](docs/reports/Build/Build32.md) Step 0.5～22 已验收并归档，[Issue19.md](docs/reports/Issue/Issue19.md) 与 [Issue20.md](docs/reports/Issue/Issue20.md) 已归档。短期待办与独立跟踪见 [TODOLIST.md](TODOLIST.md)。[Build44 Step 16](Build44.md#619-step-16-执行记录2026-12-26) 的整站备份与恢复已通过本地模拟用户验收，[R31-01](ExportRelated1.md) 工程关闭，用户部署环境确认和发布待完成。数据库首版基线合并已完成并归档于 [Build31.md](docs/reports/Build/Build31.md)；数据库外历史兼容清理仍未激活。R32-01～R32-03 已完成工程与人工核验，[Issue18.md](docs/reports/Issue/Issue18.md) 已闭环归档。
 > **人工核验：** Xray 相关人工核验统一由 [XrayRelated1.md](XrayRelated1.md) 跟踪；R32-02/R32-03 已由用户确认完成人工真机核验，暂未发现问题；工程自动化与人工验收分别记录。
 > **本地问题归档：** [Issue21.md](docs/reports/Issue/Issue21.md) 中 R35-01～R35-26 已完成修复和验证，现已归档。Clash／SR 装配门槛见 [Build33.md](docs/reports/Build/Build33.md)，素材池来源、装配候选与旧预览修复见 [Build34.md](docs/reports/Build/Build34.md)，VLESS／VMess 手动节点 Clash UDP 缺省修复见 [Build35.md](docs/reports/Build/Build35.md)，节点对象字段高级 JSON 开关见 [Build36.md](docs/reports/Build/Build36.md)，推荐项验证来源展示修复见 [Build37.md](docs/reports/Build/Build37.md)，目标检查独立区域与结果汇总见 [Build38.md](docs/reports/Build/Build38.md)。
 > **当前范围：** 当前项目聚焦基础模式完善；高级模式暂不跟进。Xray 相关范围和待办见 [XrayRelated1.md](XrayRelated1.md)。
@@ -335,11 +335,12 @@
 | [Issue19.md](docs/reports/Issue/Issue19.md) | AI 编码助手 / 开发者 | Build32 Step 21 浏览器检查及 P1 复核问题 R33-01～R33-09 | 已归档，R33-01～R33-09 已关闭 |
 | [Issue20.md](docs/reports/Issue/Issue20.md) | AI 编码助手 / 开发者 | R34-01～04 前端发布审计、Tailwind 4 双产物视觉复核、应急跳转及窄屏页头修复 | 已归档，v4.1.4 发布复核通过。中危开发依赖见 TODOLIST |
 | [Issue21.md](docs/reports/Issue/Issue21.md) | AI 编码助手 / 开发者 | R35-01～R35-26 本地调试、修复与验证 | 已归档，26 项已修复并验证 |
+| [Issue22.md](Issue22.md) | AI 编码助手 | Build44 Step 16 取消后重新授权与 OIDC 绑定状态提示 | R36-01～R36-02 已修复，最终镜像模拟用户回归通过 |
 | [XrayRelated1.md](XrayRelated1.md) | AI 编码助手 / 开发者 | 基础模式人工核验 R26-07 与独立 Xray outbound 后续专项 | 活跃 |
-| [ExportRelated1.md](ExportRelated1.md) | AI 编码助手 / 开发者 | 配置导出问题 R31-01、整站迁移候选及配置导入后续复验 | 活跃 |
+| [ExportRelated1.md](ExportRelated1.md) | AI 编码助手 / 开发者 | 配置导出问题 R31-01 与整站迁移 | R31-01 工程关闭，发布见 Build44 Step 16 |
 
 
-| [ProdTestList.md](ProdTestList.md) | 用户 / 测试者 | 基础模式人工核验清单，含 Build44 整站备份与恢复、Build41／42 真实平台结果及 Build32 用户豁免；Xray 专项见 XrayRelated1.md | 活跃，Build44 人工核验待执行 |
+| [ProdTestList.md](ProdTestList.md) | 用户 / 测试者 | 基础模式人工核验清单，含 Build44 整站备份与恢复、Build41／42 真实平台结果及 Build32 用户豁免；Xray 专项见 XrayRelated1.md | 活跃，Build44 模拟验收通过，用户部署环境确认待执行 |
 | [docs/Reference/TestPasswordList.md](docs/Reference/TestPasswordList.md) | 测试者 / AI 编码助手 | 仅供本地隔离环境使用的合成测试账号与统一密码清单；严禁用于生产或真实数据环境 | 活跃 |
 | [docs/DocTemplates/](docs/DocTemplates) | 开发者 | 四类文档的模板（AGENTS/Design/Build/Issue）与 Clash/Shadowrocket 配置参考样例 | 活跃 |
 | [docs/Reference/](docs/Reference) | 开发者 / 测试者 | 研究参考资料与本地测试资料；分类索引见 [docs/Reference/README.md](docs/Reference/README.md)：Xray-core API、SSPanel 订阅研究、节点编辑器研究、合成测试账号清单等 | 活跃 |

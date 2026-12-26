@@ -43,6 +43,7 @@ let awaitingStatus = false
 
 const phase = computed(() => status.value?.state)
 const completed = computed(() => phase.value === 'succeeded' && status.value?.business_ready === true)
+const closed = computed(() => phase.value === 'canceled' || phase.value === 'expired' || phase.value === 'rolled_back')
 const canUpload = computed(() => phase.value === 'authorized' || phase.value === 'needs_address' ||
   phase.value === 'needs_oidc' || phase.value === 'ready_to_commit')
 const canCancel = computed(() => canUpload.value || phase.value === 'receiving' || phase.value === 'validating')
@@ -83,17 +84,27 @@ function refreshStatus(): Promise<void> {
   return refresh
 }
 
+async function readAvailability() {
+  try {
+    availability.value = (await getRestoreAvailability(connection.signal)).available
+    connectionError.value = ''
+  } catch {
+    if (!connection.signal.aborted) connectionError.value = '恢复窗口暂时无法查询，正在重试。'
+  }
+}
+
 async function readStatus() {
   try {
     status.value = await getRestoreStatus(connection.signal)
     awaitingStatus = false
     connectionError.value = ''
     if (phase.value === 'switching') error.value = ''
-    if (completed.value || phase.value === 'canceled' || phase.value === 'expired' || phase.value === 'rolled_back') {
+    if (completed.value || closed.value) {
       operationCode.value = ''
       clearFile()
       clearAddress()
     }
+    if (closed.value) await readAvailability()
   } catch (err) {
     if (connection.signal.aborted) return
     if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
@@ -101,12 +112,7 @@ async function readStatus() {
       awaitingStatus = false
       clearFile()
       clearAddress()
-      try {
-        availability.value = (await getRestoreAvailability(connection.signal)).available
-        connectionError.value = ''
-      } catch {
-        connectionError.value = '恢复窗口暂时无法查询，正在重试。'
-      }
+      await readAvailability()
       return
     }
     connectionError.value = '暂时无法读取恢复状态，正在重新连接。'
@@ -248,11 +254,11 @@ onBeforeUnmount(() => {
     <template v-else>
       <h2 class="text-lg font-semibold">整站恢复</h2>
       <Alert v-if="connectionError" type="warning" show-icon :message="connectionError" />
-      <Alert v-if="error || status?.error" type="error" show-icon :message="error || status?.error" />
+      <Alert v-if="error || (phase !== 'canceled' && status?.error)" type="error" show-icon :message="error || status?.error" />
       <Alert v-if="status" :type="phase === 'rolled_back' || phase === 'expired' ? 'warning' : 'info'"
              show-icon :message="phaseLabels[status.state]" />
 
-      <template v-if="!status">
+      <template v-if="!status || closed">
         <Alert v-if="!secureEntry" type="warning" show-icon message="请切换到此站点的 HTTPS 入口后输入操作码。" />
         <Alert v-if="availability !== undefined" :type="availability ? 'info' : 'warning'" show-icon
                :message="availability ? '恢复窗口已开启' : '当前没有可用的恢复窗口'"
@@ -261,8 +267,8 @@ onBeforeUnmount(() => {
           在空白 Production 目标通过同源 HTTPS 访问。部署者以服务用户执行 <code>server restore open</code>，
           然后输入一次性操作码。找回同一操作时，执行 <code>server restore reauthorize</code> 并输入新的操作码。
         </p>
-        <Button v-if="secureEntry && availability === false && !reauthorize" @click="reauthorize = true">重新授权已有操作</Button>
-        <Form v-if="secureEntry && (availability || reauthorize)" layout="vertical" :model="{}" @finish="authorize">
+        <Button v-if="!status && secureEntry && availability === false && !reauthorize" @click="reauthorize = true">重新授权已有操作</Button>
+        <Form v-if="secureEntry && (availability || (!status && reauthorize))" layout="vertical" :model="{}" @finish="authorize">
           <Form.Item label="一次性操作码" html-for="restore-code">
             <Input.Password id="restore-code" v-model:value="operationCode" autocomplete="off" />
           </Form.Item>

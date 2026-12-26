@@ -159,7 +159,7 @@ Production 站点通过「管理面板 → 面板配置 → 数据管理 → 整
    docker compose exec --user 10001:10001 vpn-sub /server restore open
    ```
 
-   窗口有效期为 4 小时，操作码 10 分钟内可用且只能兑换一次。尚未兑换时可用 `restore issue` 换码，已有操作需重新授权时用 `restore reauthorize`，主动关闭窗口用 `restore close`。裸机用服务用户在相同 `DATA_DIR` 下执行 `./server restore <动作>`。
+   窗口有效期为 4 小时，操作码 10 分钟内可用且只能兑换一次。尚未兑换时可用 `restore issue` 换码，已有操作需重新授权时用 `restore reauthorize`，主动关闭窗口用 `restore close`。取消恢复后，部署者可重新开窗，操作者刷新原 Setup 页面即可输入新操作码。裸机用服务用户在相同 `DATA_DIR` 下执行 `./server restore <动作>`。
 3. 在目标 HTTPS 入口输入操作码，选择原备份文件，按需输入备份密码及修正站点或回调地址。只有 OIDC 可用时，原管理员需在目标入口完成 OIDC 验证，提供方须登记实际回调地址（含反代前缀）。提交后等待 Setup 显示恢复完成及业务就绪，再用原账号登录。
 4. 恢复后，后台任务等待管理员接管。先停用源站原任务或下线源站，再在目标管理端确认接管，核对恢复的备份计划、私有目录、素材池与采集设置。长效下载 Token 随业务迁移，原登录会话需要重新建立。
 

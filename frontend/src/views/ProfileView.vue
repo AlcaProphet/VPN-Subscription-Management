@@ -99,7 +99,6 @@ async function savePassword() {
 }
 
 // --- OIDC 绑定 ---
-const subject = computed(() => auth.user?.email ?? '')
 async function startBind() {
   // 未绑定 → 调绑定端点拿授权 URL（Bearer 会话经拦截器携带）→ 跳转授权
   try {
@@ -176,13 +175,13 @@ async function startBind() {
 
           <!-- OIDC 绑定（仅 OIDC 已配置时显示） -->
           <Tabs.TabPane v-if="oidcConfigured" key="oidc" tab="OIDC 绑定">
-            <template v-if="auth.user?.user_source === 'oidc'">
+            <template v-if="auth.user?.oidc_bound">
               <Descriptions :column="1" size="middle">
                 <Descriptions.Item label="绑定状态">
                   <Tag color="green">已绑定 OIDC</Tag>
                 </Descriptions.Item>
-                <Descriptions.Item label="身份标识">
-                  {{ subject }}
+                <Descriptions.Item label="账号邮箱">
+                  {{ auth.user.email }}
                 </Descriptions.Item>
               </Descriptions>
             </template>

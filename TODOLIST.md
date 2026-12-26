@@ -17,7 +17,8 @@
 
 ### P0 整站备份与恢复（独立专项）
 
-- [ ] 按 Design9 实施手动与定时整站备份、可选密码加密和 Setup 恢复。在隔离环境核验基础模式兼容、原签名密钥与业务密文、用户与文件完整性、快照暂停范围、定时保留、失败回滚与后台接管，完成后关闭 R31-01。[Design9.md](Design9.md) · [ExportRelated1.md](ExportRelated1.md)
+- [x] 手动与定时整站备份、可选密码加密和 Setup 恢复已通过隔离联合验收及电脑插件模拟用户验收，R31-01 工程关闭。 [Build44 Step 16 记录](Build44.md#619-step-16-执行记录2026-12-26) · [ExportRelated1.md](ExportRelated1.md)
+- [ ] 完成用户部署环境确认。授权发布后，验证远端全依赖 high 审计、镜像构建、GHCR 不可变摘要和实际拉取。 [ProdTestList.md](ProdTestList.md#整站备份与-setup-恢复) · [Build44 Step 16](Build44.md#step-16--人工核验发布门槛和专项收口)
 
 ### 其他独立跟踪与后续范围
 
@@ -29,6 +30,7 @@
 
 ## 变更记录
 
+- 2026-12-26 登记 Build44 模拟用户验收和 R31-01 工程关闭，保留用户部署环境与远端发布待验收项。
 - 2026-12-01 重启导出专项，按 Design9 跟进手动与定时整站备份、基础模式兼容与 Setup 恢复。
 - 2026-11-24 归档 Design4 和 Design5。节点编辑器的通用候选由本清单保留，Xray 和整站迁移后续工作见对应专项。
 - 2026-11-24 将 2026-09-17 用户确认通过的 PT-B28-01～PT-B28-06 同步至 [Design5 §7.6](docs/reports/Design/Design5.md#76-实施状态2026-09-15)，并修复与 [Issue18.md](docs/reports/Issue/Issue18.md) 的归档链接。

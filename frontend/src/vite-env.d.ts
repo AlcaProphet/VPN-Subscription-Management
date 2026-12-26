@@ -16,6 +16,7 @@ interface UserInfo {
   group_name?: string // me 接口附带（顶栏所属组标签）
   status: string
   user_source: string
+  oidc_bound?: boolean // me 接口附带（个人中心绑定状态）
 }
 
 interface SystemStatus {

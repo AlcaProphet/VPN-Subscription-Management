@@ -139,6 +139,39 @@ func TestProfilePasswordOidcFirstSet(t *testing.T) {
 	}
 }
 
+func TestProfileOidcBindingUsesStoredSubject(t *testing.T) {
+	srv := newDownloadTestServer(t)
+	token := regUser(t, srv, "u1", "u1@x.com", "password123")
+	check := func(wantSource string, wantBound bool) {
+		t.Helper()
+		w := profileReq(t, srv, http.MethodGet, "/api/auth/me", token, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("读取当前用户失败: %d %s", w.Code, w.Body.String())
+		}
+		var result struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatalf("解析当前用户失败: %v", err)
+		}
+		if result.Data["user_source"] != wantSource || result.Data["oidc_bound"] != wantBound {
+			t.Fatalf("账号来源或绑定状态不符: %v", result.Data)
+		}
+		if bytes.Contains(w.Body.Bytes(), []byte("synthetic-subject")) {
+			t.Fatal("当前用户响应泄露 OIDC subject")
+		}
+	}
+	check("selfreg", false)
+	if _, err := srv.store.DB().Exec(`UPDATE users SET oidc_subject = 'synthetic-subject' WHERE email = 'u1@x.com'`); err != nil {
+		t.Fatalf("写入测试绑定失败: %v", err)
+	}
+	check("selfreg", true)
+	if _, err := srv.store.DB().Exec(`UPDATE users SET user_source = 'oidc', oidc_subject = NULL WHERE email = 'u1@x.com'`); err != nil {
+		t.Fatalf("清除测试绑定失败: %v", err)
+	}
+	check("oidc", false)
+}
+
 // TestProfileUsername 改用户名即时生效
 func TestProfileUsername(t *testing.T) {
 	srv := newDownloadTestServer(t)
